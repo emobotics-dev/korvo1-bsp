@@ -16,7 +16,7 @@ flush thread.
 No flush thread — DMA already scans. `wait_presented` blocks in
 `timer_handler` on the render thread, never in an async task.
 
-oxivgl: `Ui::init_direct` + `run_events` + `ScanOut`. BSP: `RgbPanel`.
+oxivgl: `Ui::init(Buffers::full)` + `run_events` + `ScanOut`. BSP: `RgbPanel`.
 Placement stays application-side (`examples/common/sched.rs`).
 
 ## Framebuffer mode
@@ -59,8 +59,8 @@ would memcpy every dirty rect into a buffer the scan engine already
 has to read in full — extra work, extra tearing risk, no hardware
 reason.
 
-oxivgl keeps both: `flush_pipeline` for SPI, `ScanOut` / `init_direct`
-for RGB/DSI.
+oxivgl keeps both: `flush_pipeline` for SPI, `ScanOut` + `Buffers::full`
+for RGB/DSI. `Ui::init` does not know the mode.
 
 ### Alternatives (not chosen)
 

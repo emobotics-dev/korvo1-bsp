@@ -4,13 +4,11 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::ptr::NonNull;
 
 use esp_radio_rtos_driver::semaphore::{SemaphoreHandle, SemaphoreKind, SemaphorePtr};
 use korvo1_bsp::board::display::RgbPanel;
 use oxivgl::scanout::ScanOut;
-
-static DRIVER: AtomicPtr<ScanDriver> = AtomicPtr::new(core::ptr::null_mut());
 
 /// Owns the panel and a vblank semaphore. Leaked for the program life.
 pub struct ScanDriver {
@@ -27,8 +25,7 @@ impl ScanDriver {
     pub fn leak(panel: RgbPanel) -> &'static Self {
         let sem = SemaphoreHandle::new(SemaphoreKind::Counting { max: 1, initial: 0 });
         let this = Box::leak(Box::new(Self { panel, sem: sem.leak() }));
-        DRIVER.store(core::ptr::from_ref(this).cast_mut(), Ordering::Release);
-        this.panel.set_vblank_hook(vblank_give);
+        this.panel.set_vblank_hook(vblank_give, core::ptr::from_ref(this).cast_mut().cast());
         this
     }
 
@@ -38,18 +35,17 @@ impl ScanDriver {
     }
 }
 
-fn vblank_give() {
-    let p = DRIVER.load(Ordering::Acquire);
-    if p.is_null() {
+fn vblank_give(ctx: *mut ()) {
+    if ctx.is_null() {
         return;
     }
-    // SAFETY: `leak` stored a live ScanDriver; ISR-safe give.
-    let d = unsafe { &*p };
+    // SAFETY: `leak` passed this ScanDriver as ctx; ISR-safe give.
+    let d = unsafe { &*ctx.cast::<ScanDriver>() };
     d.handle().try_give_from_isr(None);
 }
 
 impl ScanOut for ScanDriver {
-    fn present(&self, fb: *const u8) {
+    fn present(&self, fb: NonNull<u8>) {
         self.panel.present(fb);
     }
 

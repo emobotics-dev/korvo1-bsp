@@ -10,6 +10,8 @@
 
 use core::{
     convert::Infallible,
+    mem::MaybeUninit,
+    ptr::NonNull,
     sync::atomic::{AtomicPtr, Ordering},
 };
 
@@ -29,6 +31,48 @@ type LcdDma = Channel<Blocking, esp_hal::peripherals::DMA_AXI_CH0<'static>>;
 
 /// RGB565 framebuffer size in bytes.
 pub const FRAME_BYTES: usize = SCREEN_W as usize * SCREEN_H as usize * 2;
+
+/// Two full-screen PSRAM framebuffers. `Copy` so the panel and LVGL can share
+/// the same pair without `&'static mut [u8]` or `static mut` pointers.
+#[derive(Clone, Copy, Debug)]
+pub struct FramePair {
+    a: NonNull<u8>,
+    b: NonNull<u8>,
+}
+
+// SAFETY: two PSRAM addresses; exclusivity is the panel + render thread.
+unsafe impl Send for FramePair {}
+unsafe impl Sync for FramePair {}
+
+impl FramePair {
+    /// Carve two [`FRAME_BYTES`] RGB565 buffers from mapped PSRAM, 64-byte
+    /// aligned.
+    pub fn carve(psram: &'static mut [MaybeUninit<u8>]) -> Result<Self, DisplayError> {
+        const ALIGN: usize = 64;
+        let off = psram.as_mut_ptr().align_offset(ALIGN);
+        if psram.len() < off + FRAME_BYTES * 2 {
+            return Err(DisplayError::Framebuffer);
+        }
+        let mem = &mut psram[off..off + FRAME_BYTES * 2];
+        for b in mem.iter_mut() {
+            b.write(0);
+        }
+        let base = mem.as_mut_ptr().cast::<u8>();
+        let a = NonNull::new(base).ok_or(DisplayError::Framebuffer)?;
+        let b = NonNull::new(base.wrapping_add(FRAME_BYTES)).ok_or(DisplayError::Framebuffer)?;
+        Ok(Self { a, b })
+    }
+
+    /// First buffer.
+    pub fn a(self) -> NonNull<u8> {
+        self.a
+    }
+
+    /// Second buffer.
+    pub fn b(self) -> NonNull<u8> {
+        self.b
+    }
+}
 
 /// Espressif BSP timings for SUB3 / ST7262E43.
 const PCLK_HZ: u32 = 18_000_000;
@@ -67,6 +111,7 @@ static RING1: AtomicPtr<DmaDesc> = AtomicPtr::new(core::ptr::null_mut());
 static FB0: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
 static FB1: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
 static VBLANK_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+static VBLANK_CTX: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
 /// Errors from RGB panel bring-up or blit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,13 +141,8 @@ unsafe impl Send for RgbPanel {}
 unsafe impl Sync for RgbPanel {}
 
 impl RgbPanel {
-    /// Bring up LCD_CAM RGB + AXI DMA looping over `fb0`. `fb0`/`fb1` must
-    /// each be [`FRAME_BYTES`] of PSRAM.
-    pub fn new(lcd: LcdResources, fb0: &'static mut [u8], fb1: &'static mut [u8]) -> Result<Self, DisplayError> {
-        if fb0.len() != FRAME_BYTES || fb1.len() != FRAME_BYTES {
-            return Err(DisplayError::Framebuffer);
-        }
-
+    /// Bring up LCD_CAM RGB + AXI DMA looping over the first frame of `frames`.
+    pub fn new(lcd: LcdResources, frames: FramePair) -> Result<Self, DisplayError> {
         enable_lcd_clocks();
         let lcd = mux_lcd_pins(lcd);
         // HAL `disable_peripherals` clears `axi_pdma_ctrl0.sys_clk_en`.
@@ -113,9 +153,9 @@ impl RgbPanel {
         let disp = Output::new(lcd.disp, Level::High, OutputConfig::default());
         configure_lcd_cam();
 
-        let p0 = fb0.as_mut_ptr();
-        let p1 = fb1.as_mut_ptr();
-        // SAFETY: descriptor rings filled before DMA starts; live for program.
+        let p0 = frames.a.as_ptr();
+        let p1 = frames.b.as_ptr();
+        // SAFETY: exclusive init; rings live for the program; DMA reads them after.
         unsafe {
             let r0 = fill_ring(&mut *core::ptr::addr_of_mut!(DESCS0), p0);
             let r1 = fill_ring(&mut *core::ptr::addr_of_mut!(DESCS1), p1);
@@ -138,14 +178,15 @@ impl RgbPanel {
     }
 
     /// Called from the render task on the last LVGL flush of a frame.
-    pub fn present(&self, fb: *const u8) {
-        cache_writeback(fb, FRAME_BYTES);
-        PENDING.store(fb.cast_mut(), Ordering::Release);
+    pub fn present(&self, fb: NonNull<u8>) {
+        cache_writeback(fb.as_ptr(), FRAME_BYTES);
+        PENDING.store(fb.as_ptr(), Ordering::Release);
     }
 
-    /// ISR calls this after a queued present is scanned. `hook` must be
+    /// ISR calls `hook(ctx)` after a queued present is scanned. `hook` must be
     /// ISR-safe (typically an RTOS semaphore give).
-    pub fn set_vblank_hook(&self, hook: fn()) {
+    pub fn set_vblank_hook(&self, hook: fn(*mut ()), ctx: *mut ()) {
+        VBLANK_CTX.store(ctx, Ordering::Release);
         VBLANK_HOOK.store(hook as *mut (), Ordering::Release);
     }
 }
@@ -157,14 +198,8 @@ fn fill_ring(descs: &mut [DmaDesc; DESC_COUNT], fb: *mut u8) -> *mut DmaDesc {
         let suc_eof = u32::from(last);
         let d = &mut descs[i];
         d.dw0 = (DESC_BYTES as u32) | ((DESC_BYTES as u32) << 12) | (suc_eof << 30) | (1 << 31);
-        // SAFETY: `fb` is FRAME_BYTES of PSRAM; i * DESC_BYTES is in range.
-        d.buffer = unsafe { fb.add(i * DESC_BYTES) };
-        d.next = if last {
-            base
-        } else {
-            // SAFETY: i + 1 < DESC_COUNT.
-            unsafe { base.add(i + 1) }
-        };
+        d.buffer = fb.wrapping_add(i * DESC_BYTES);
+        d.next = if last { base } else { base.wrapping_add(i + 1) };
     }
     base
 }
@@ -251,9 +286,10 @@ extern "C" fn lcd_vsync_irq() {
     }
     let hook = VBLANK_HOOK.load(Ordering::Acquire);
     if !hook.is_null() {
-        // SAFETY: set_vblank_hook stored a `fn()`.
-        let f: fn() = unsafe { core::mem::transmute(hook) };
-        f();
+        let ctx = VBLANK_CTX.load(Ordering::Acquire);
+        // SAFETY: set_vblank_hook stored `fn(*mut ())`.
+        let f: fn(*mut ()) = unsafe { core::mem::transmute(hook) };
+        f(ctx);
     }
 }
 
