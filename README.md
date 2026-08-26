@@ -17,13 +17,13 @@ Target: `riscv32imafc-unknown-none-elf`. Toolchain is stock nightly (not the Xte
 
 ## Display / LVGL
 
-The panel is **RGB parallel**, not SPI. `RgbPanel::show_raw_data` is still the oxivgl `DisplayOutput` seam: LVGL dirty rectangles blit into a PSRAM framebuffer that LCD_CAM + AXI DMA scan continuously.
-
-The reference UI arrangement is the thread pipeline from m5stack-core:
+The panel is **RGB parallel**, not SPI. LVGL `DIRECT` draws into two PSRAM
+framebuffers; LCD_CAM + AXI DMA scan one while LVGL paints the other, swapping
+on vblank. No stripe copy, no flush thread.
 
 ```
 app executor  prio 3
-flush thread  prio 2
+vblank ISR
 render thread prio 1
 ```
 

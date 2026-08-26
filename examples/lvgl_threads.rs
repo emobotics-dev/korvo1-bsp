@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! **The LVGL threading pattern** — render below the application, flush above
-//! it. Same shape as m5stack-core `examples/lvgl_threads.rs`.
+//! RGB scan-out: LVGL DIRECT into two PSRAM framebuffers, swap on vblank.
 //!
-//! 1. `set_flush_sync(SemaphoreFlushSync::leak_thread())`
-//! 2. `sched::raise_app_executor`
-//! 3. Spawn render + flush on threads, not the shared executor.
+//! Render is a native thread (prio 1), not an app-executor task. That thread
+//! hosts the async UI/event loop (`ui_task`) and drives blocking
+//! `lv_timer_handler` from executor `on_idle`. No flush thread — the
+//! panel already scans the buffer.
 #![no_std]
 #![no_main]
 #![feature(impl_trait_in_assoc_type)]
@@ -13,33 +13,31 @@
 #[path = "common/mod.rs"]
 mod common;
 
-use core::{ffi::c_void, mem::MaybeUninit};
+use core::{cell::Cell, ffi::c_void};
 
 use embassy_executor::Spawner;
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
-use embassy_time::{Duration, Timer};
+use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use korvo1_bsp::{
-    board::display::{FRAME_BYTES, RgbPanel},
+    board::display::{FRAME_BYTES, FramePair, RgbPanel},
     mem,
 };
 use oxivgl::{
-    display::LvglBuffers,
-    flush_pipeline::{SemaphoreFlushSync, flush_frame_buffer, set_flush_sync},
-    view::{NavAction, RenderConfig, Ui, View},
+    anim::{ANIM_REPEAT_INFINITE, Anim, anim_set_arc_value},
+    display::Buffers,
+    scanout::set_scan_out,
+    view::{RenderConfig, Ui, View},
     widgets::{Align, Arc, Label, Obj, WidgetError},
 };
 use static_cell::make_static;
 
 use crate::common::{
     sched,
-    ui::{LVGL_BUF_BYTES, SCREEN_H, SCREEN_W},
+    ui::{SCREEN_H, SCREEN_W},
 };
 
 korvo1_bsp::app_desc!();
 
 const TARGET_FPS: u32 = 30;
-
-static DISPLAY: Channel<CriticalSectionRawMutex, common::ui::DisplayDriver, 1> = Channel::new();
 
 #[unsafe(no_mangle)]
 pub extern "C" fn demos_lv_assert_handler() {
@@ -48,10 +46,8 @@ pub extern "C" fn demos_lv_assert_handler() {
 
 #[derive(Default)]
 struct Sweep {
-    arc: Option<Arc<'static>>,
-    label: Option<Label<'static>>,
-    value: i32,
-    dir: i32,
+    _arc: Option<Arc<'static>>,
+    _label: Option<Label<'static>>,
 }
 
 impl View for Sweep {
@@ -59,78 +55,36 @@ impl View for Sweep {
         let arc = Arc::new(container)?;
         arc.size(200, 200).align(Align::Center, 0, 0);
         arc.set_range_raw(0, 100);
+        let mut anim = Anim::new();
+        anim.set_var(&arc)
+            .set_exec_cb(Some(anim_set_arc_value))
+            .set_values(0, 100)
+            .set_duration(1000)
+            .set_reverse_duration(1000)
+            .set_repeat_count(ANIM_REPEAT_INFINITE)
+            .start();
         let label = Label::new(container)?;
-        label.text("korvo-1 threaded").align(Align::BottomMid, 0, -8);
-        self.arc = Some(arc);
-        self.label = Some(label);
-        self.dir = 1;
+        label.text("korvo-1 scan-out").align(Align::BottomMid, 0, -8);
+        self._arc = Some(arc);
+        self._label = Some(label);
         Ok(())
     }
-
-    fn update(&mut self) -> Result<NavAction, WidgetError> {
-        self.value += self.dir * 3;
-        if self.value >= 100 {
-            self.value = 100;
-            self.dir = -1;
-        } else if self.value <= 0 {
-            self.value = 0;
-            self.dir = 1;
-        }
-        if let Some(arc) = &self.arc {
-            arc.set_value_raw(self.value);
-        }
-        Ok(NavAction::None)
-    }
 }
 
-#[embassy_executor::task]
-async fn app_task() -> ! {
-    let mut ticks = 0u32;
-    loop {
-        Timer::after(Duration::from_millis(10)).await;
-        ticks += 1;
-        if ticks % 500 == 0 {
-            log::info!("app task alive: {ticks} ticks");
-        }
-    }
-}
-
-#[embassy_executor::task]
-async fn render_task() -> ! {
-    static mut BUFS: LvglBuffers<{ LVGL_BUF_BYTES }> = LvglBuffers::new();
-    // SAFETY: touched only here, before this thread takes sole ownership of
-    // LVGL for the rest of the program.
-    let bufs = unsafe { &mut *core::ptr::addr_of_mut!(BUFS) };
-
-    Ui::init(SCREEN_W.into(), SCREEN_H.into(), bufs)
-        .run(Sweep::default(), RenderConfig::default().with_target_fps(TARGET_FPS))
-        .await
-}
-
-#[embassy_executor::task]
-async fn flush_task() -> ! {
-    flush_frame_buffer(DISPLAY.receive().await).await
-}
+static FRAMES: Mutex<CriticalSectionRawMutex, Cell<Option<FramePair>>> = Mutex::new(Cell::new(None));
 
 extern "C" fn render_thread(_: *mut c_void) {
-    let exec = make_static!(esp_rtos::embassy::Executor::new());
-    exec.run(|s| s.spawn(render_task().expect("spawn render")));
-}
-
-extern "C" fn flush_thread(_: *mut c_void) {
-    let exec = make_static!(esp_rtos::embassy::Executor::new());
-    exec.run(|s| s.spawn(flush_task().expect("spawn flush")));
-}
-
-fn take_framebuffer(psram: &'static mut [MaybeUninit<u8>]) -> &'static mut [u8] {
-    assert!(psram.len() >= FRAME_BYTES, "PSRAM too small for 800x480 RGB565 framebuffer");
-    let fb = &mut psram[..FRAME_BYTES];
-    // Zero the panel so the first DMA scan is black, not uninit PSRAM.
-    for b in fb.iter_mut() {
-        b.write(0);
+    let frames = FRAMES.lock(|c| c.get()).expect("main stored frames");
+    let ui =
+        make_static!(Ui::init(SCREEN_W.into(), SCREEN_H.into(), Buffers::full(frames.a(), frames.b(), FRAME_BYTES)));
+    let view = make_static!(Sweep::default());
+    ui.bind(view, &RenderConfig::default().with_target_fps(TARGET_FPS)).expect("view create");
+    log::info!("Display ready");
+    // vblank wait is inside timer_handler. A nested embassy executor that
+    // `flags.wait`s after on_idle would freeze anims after the first frame.
+    loop {
+        let _ = ui.timer_handler();
     }
-    // SAFETY: every byte was just written.
-    unsafe { core::slice::from_raw_parts_mut(fb.as_mut_ptr().cast::<u8>(), FRAME_BYTES) }
 }
 
 #[esp_rtos::main]
@@ -138,19 +92,17 @@ async fn main(spawner: Spawner) {
     common::boot!(spawner, board, Lvgl);
 
     let psram = mem::psram_map(board.psram);
-    let fb = take_framebuffer(psram);
-    let panel = RgbPanel::new(board.lcd, fb).expect("RGB panel init");
-    DISPLAY.try_send(common::ui::DisplayDriver::new(panel)).ok();
+    let frames = FramePair::carve(psram).expect("two 800x480 RGB565 framebuffers");
+    let panel = RgbPanel::new(board.lcd, frames).expect("RGB panel init");
+    set_scan_out(common::ui::ScanDriver::leak(panel));
+    FRAMES.lock(|c| c.set(Some(frames)));
 
-    set_flush_sync(SemaphoreFlushSync::leak_thread());
     sched::raise_app_executor();
 
-    // SAFETY: both entries run an executor and never return.
+    // SAFETY: entry never returns (executor + blocking LVGL tick).
     unsafe {
-        sched::spawn("ui-flush", flush_thread, sched::PRIO_FLUSH, sched::FLUSH_STACK, 0);
         sched::spawn("ui-render", render_thread, sched::PRIO_RENDER, sched::RENDER_STACK, sched::RENDER_CORE);
     }
 
-    spawner.spawn(app_task().expect("spawn app task"));
     core::future::pending::<()>().await
 }

@@ -1,21 +1,20 @@
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 # The LVGL render pipeline
 
-Same arrangement as m5stack-core: **render below the application, flush above
-it.** Reference: `examples/lvgl_threads.rs`.
+RGB scan-out, not SPI. LVGL `DIRECT` draws into two PSRAM framebuffers; the
+panel DMA-scans one while LVGL paints the other. The last flush of a frame
+queues a vblank swap (`RgbPanel::present`). There is no stripe copy and no
+flush thread.
 
 | | runs on | priority |
 |---|---|---|
 | application | `#[esp_rtos::main]` executor | **3** |
-| flush | own thread | **2** |
-| render (all LVGL calls) | own thread | **1** |
+| vblank ISR | LCD_CAM | — |
+| UI events (`ui_task`) | render thread's executor | **1** |
+| LVGL refresh (`timer_handler`, blocks) | render thread `on_idle` | **1** |
 
-The pipeline itself is oxivgl's (`FlushSync`, `Ui::init`/`Ui::run`,
-`RenderConfig`). The BSP supplies the panel (`RgbPanel::show_raw_data`) and
-screen geometry (`SCREEN_W`/`SCREEN_H`). Placement — thread creation, the
-priority ladder, core pinning — stays application-side (`examples/common/sched.rs`).
+No flush thread — DMA already scans. `wait_presented` blocks in
+`timer_handler` on the render thread, never in an async task.
 
-On this board the flush is a blit into a PSRAM framebuffer, not an SPI
-transfer. The thread split still matters: LVGL stays off the app executor, and
-the flush wait is an RTOS semaphore (`SemaphoreFlushSync::leak_thread`), not
-`waiti`.
+oxivgl: `Ui::init_direct` + `run_events` + `ScanOut`. BSP: `RgbPanel`.
+Placement stays application-side (`examples/common/sched.rs`).
