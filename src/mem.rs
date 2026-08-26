@@ -5,8 +5,8 @@
 //! PSRAM is a separate, explicit [`psram_map`] / [`psram_split`].
 //!
 //! S31 DRAM is ~491 KiB (`0x2F00_0000..0x2F07_AFC0`) plus ~8 KiB of reclaimable
-//! ROM stack (`dram2_uninit`). The framebuffer (768 KiB RGB565) lives in the
-//! 16 MiB octal PSRAM.
+//! ROM stack (`dram2_uninit`). The two RGB565 framebuffers (1.46 MiB) live
+//! in the 16 MiB octal PSRAM.
 
 #[cfg(feature = "psram")]
 use core::mem::MaybeUninit;

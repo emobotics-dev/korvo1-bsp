@@ -18,8 +18,10 @@ Target: `riscv32imafc-unknown-none-elf`. Toolchain is stock nightly (not the Xte
 ## Display / LVGL
 
 The panel is **RGB parallel**, not SPI. LVGL `DIRECT` draws into two PSRAM
-framebuffers; LCD_CAM + AXI DMA scan one while LVGL paints the other, swapping
-on vblank. No stripe copy, no flush thread.
+framebuffers (1.46 MiB total, ~9% of the 16 MiB octal PSRAM); LCD_CAM + AXI
+DMA scan one while LVGL paints the other, swapping on vblank. No stripe
+copy, no flush thread. Why full-frame rather than bounce/PARTIAL:
+`docs/lvgl-render-pipeline.md`.
 
 ```
 app executor  prio 3
