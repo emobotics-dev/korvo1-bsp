@@ -1,0 +1,16 @@
+[target.riscv32imafc-unknown-none-elf]
+runner = "espflash flash --monitor --chip esp32s31"
+rustflags = [
+  "-C", "link-arg=-Tlinkall.x",
+  "-D", "warnings",
+]
+
+[build]
+target = "riscv32imafc-unknown-none-elf"
+
+[unstable]
+build-std = ["alloc", "core"]
+
+[env]
+DEP_LV_CONFIG_PATH = { value = "examples/conf", relative = true }
+CC_riscv32imafc-unknown-none-elf = { value = "tools/clang-riscv.sh", relative = true }
