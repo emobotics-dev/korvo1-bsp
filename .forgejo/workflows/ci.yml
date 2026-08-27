@@ -39,6 +39,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Point RISC-V bindgen at native libclang + gcc sysroot
+        run: |
+          mkdir -p /usr/lib64
+          so="$(find /usr/lib/llvm-* -name 'libclang.so*' 2>/dev/null | sort | tail -1)"
+          test -n "$so"
+          ln -sfn "$so" /usr/lib64/libclang.so
+          echo "LIBCLANG_PATH=/usr/lib64" >> "$GITHUB_ENV"
+          echo "BINDGEN_EXTRA_CLANG_ARGS=" >> "$GITHUB_ENV"
+          echo "CC_riscv32imafc-unknown-none-elf=riscv32-esp-elf-gcc" >> "$GITHUB_ENV"
+          command -v riscv32-esp-elf-gcc
+          riscv32-esp-elf-gcc -print-sysroot
+
       - name: Build lib
         run: cargo +nightly -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --features display,psram
 
