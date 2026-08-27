@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! RGB scan-out: LVGL DIRECT into two PSRAM frames, swap at vblank.
 //!
-//! Render is a native thread (prio 1) looping blocking `timer_handler`
-//! (vblank wait inside). No nested embassy executor, no flush thread.
+//! Render thread (prio 1): `timer_handler`, then park on vblank if this tick
+//! presented, else on the delay LVGL returned. No nested embassy.
 #![no_std]
 #![no_main]
 #![feature(impl_trait_in_assoc_type)]
@@ -129,7 +129,10 @@ extern "C" fn render(arg: *mut c_void) {
     ui.bind(view, &RenderConfig::default().with_target_fps(TARGET_FPS)).expect("view create");
     log::info!("Display ready");
     loop {
-        let _ = ui.timer_handler();
+        let delay_ms = ui.timer_handler();
+        if delay_ms > 0 {
+            esp_radio_rtos_driver::usleep(delay_ms.saturating_mul(1000));
+        }
     }
 }
 

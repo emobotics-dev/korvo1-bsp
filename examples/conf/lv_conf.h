@@ -32,7 +32,7 @@
 /*Default display refresh period.*/
 #define LV_DEF_REFR_PERIOD  32      /*[ms]*/
 
-#define LV_DPI_DEF 130     /*[px/inch]*/
+#define LV_DPI_DEF 220     /*[px/inch] 4.3" 800×480 ≈ 217 dpi */
 
 /*=================
  * OPERATING SYSTEM
@@ -213,7 +213,7 @@ void korvo1_lv_assert_handler(void);
 
 #define LV_FONT_CUSTOM_DECLARE
 
-#define LV_FONT_DEFAULT &lv_font_montserrat_14
+#define LV_FONT_DEFAULT &lv_font_montserrat_28
 #define LV_FONT_FMT_TXT_LARGE 0
 #define LV_USE_FONT_COMPRESSED 0
 #define LV_USE_FONT_PLACEHOLDER 1
@@ -351,7 +351,7 @@ void korvo1_lv_assert_handler(void);
 #define LV_USE_SYSMON   1
 #if LV_USE_SYSMON
 //    #define LV_SYSMON_GET_IDLE lv_timer_get_idle
-    #define LV_USE_PERF_MONITOR 0
+    #define LV_USE_PERF_MONITOR 1
     #if LV_USE_PERF_MONITOR
         #define LV_USE_PERF_MONITOR_POS LV_ALIGN_TOP_LEFT
         #define LV_USE_PERF_MONITOR_LOG_MODE 0
