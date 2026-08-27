@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! RGB scan-out: LVGL DIRECT into two PSRAM frames, swap at vblank.
 //!
-//! Render thread (prio 1): `timer_handler`, then park on vblank if this tick
-//! presented, else on the delay LVGL returned. No nested embassy.
+//! Render thread (prio 1): `timer_handler`, then one vblank. PCLK 18 MHz
+//! scans at ~35 Hz; that is the fps clock. Flush only queues the swap.
 #![no_std]
 #![no_main]
 #![feature(impl_trait_in_assoc_type)]
@@ -26,7 +26,7 @@ use korvo1_bsp::{
 use oxivgl::{
     anim::{ANIM_REPEAT_INFINITE, Anim, anim_set_arc_value},
     display::Buffers,
-    scanout::{ScanOut, set_scan_out},
+    scanout::{ScanOut, set_scan_out, wait_presented},
     view::{RenderConfig, Ui, View},
     widgets::{Align, Arc, Label, Obj, WidgetError},
 };
@@ -34,8 +34,8 @@ use static_cell::make_static;
 
 korvo1_bsp::app_desc!();
 
-/// LVGL refresh budget. Panel scan is ~60 Hz.
-const TARGET_FPS: u32 = 30;
+/// LVGL refr period (`1000/fps`) must be < one scan (~28 ms at 18 MHz).
+const LVGL_CEILING_FPS: u32 = 60;
 /// App executor (`set_priority` takes usize). Above render so console stays
 /// live.
 const PRIO_APP: usize = 3;
@@ -50,7 +50,7 @@ pub extern "C" fn korvo1_lv_assert_handler() {
 }
 
 /// `ScanOut` over [`RgbPanel`]: present queues a vblank swap; wait takes the
-/// ISR semaphore.
+/// ISR semaphore. One vblank per loop is the fps clock (~35 Hz).
 struct RgbScanOut {
     panel: RgbPanel,
     sem: SemaphorePtr,
@@ -126,13 +126,11 @@ extern "C" fn render(arg: *mut c_void) {
     let ui =
         make_static!(Ui::init(SCREEN_W.into(), SCREEN_H.into(), Buffers::full(frames.a(), frames.b(), FRAME_BYTES),));
     let view = make_static!(Sweep::default());
-    ui.bind(view, &RenderConfig::default().with_target_fps(TARGET_FPS)).expect("view create");
+    ui.bind(view, &RenderConfig::default().with_target_fps(LVGL_CEILING_FPS)).expect("view create");
     log::info!("Display ready");
     loop {
-        let delay_ms = ui.timer_handler();
-        if delay_ms > 0 {
-            esp_radio_rtos_driver::usleep(delay_ms.saturating_mul(1000));
-        }
+        let _ = ui.timer_handler();
+        wait_presented();
     }
 }
 

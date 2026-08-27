@@ -75,6 +75,7 @@ impl FramePair {
 }
 
 /// Espressif BSP timings for SUB3 / ST7262E43.
+/// 928×548 totals at 18 MHz → ~35 Hz scan, not 60.
 const PCLK_HZ: u32 = 18_000_000;
 const HSYNC_PULSE: u32 = 40;
 const HSYNC_BACK: u32 = 40;
@@ -270,10 +271,7 @@ extern "C" fn lcd_vsync_irq() {
     lcd.lc_dma_int_clr().write(|w| w.lcd_vsync_int_clr().set_bit());
 
     let pending = PENDING.swap(core::ptr::null_mut(), Ordering::AcqRel);
-    if pending.is_null() {
-        return;
-    }
-    if pending != CURRENT.load(Ordering::Relaxed) {
+    if !pending.is_null() && pending != CURRENT.load(Ordering::Relaxed) {
         let ring = if pending == FB1.load(Ordering::Relaxed) {
             RING1.load(Ordering::Relaxed)
         } else {
