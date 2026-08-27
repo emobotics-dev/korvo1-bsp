@@ -42,8 +42,8 @@ jobs:
       - name: Build lib
         run: cargo +nightly -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --features display,psram
 
-      - name: Build example lvgl_threads
-        run: cargo +nightly -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --example lvgl_threads --features ex-lvgl
+      - name: Build example rgb_scanout
+        run: cargo +nightly -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --example rgb_scanout --features ex-lvgl
 
   ci-passed:
     name: CI passed

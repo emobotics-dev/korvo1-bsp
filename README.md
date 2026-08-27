@@ -29,24 +29,24 @@ vblank ISR
 render thread prio 1
 ```
 
-See `examples/lvgl_threads.rs` and `docs/lvgl-render-pipeline.md`.
+See `examples/rgb_scanout.rs` and `docs/lvgl-render-pipeline.md`.
 
 esp-hal 1.2.0-rc.0 does not yet expose LCD_CAM on S31 (`rgb_display` is
 `not_supported`). `board::display` talks to the PAC until the HAL grows that
 driver.
 
 LVGL is [`oxivgl`](http://forgejo:3000/emobotics/oxivgl) (git-pinned; RISC-V ESP
-support is on `feature/riscv-esp-target` until it lands on `master`). Flush
-pipeline comes in via `rtos-sem`.
+support is on `feature/s31-bringup` until it lands on `master`). Scan-out
+comes in via `rtos-sem`.
 
 ## Build
 
 ```sh
-cargo build --release --example lvgl_threads --features ex-lvgl
+cargo build --release --example rgb_scanout --features ex-lvgl
 ```
 
 Flash:
 
 ```sh
-cargo run --release --example lvgl_threads --features ex-lvgl
+cargo run --release --example rgb_scanout --features ex-lvgl
 ```

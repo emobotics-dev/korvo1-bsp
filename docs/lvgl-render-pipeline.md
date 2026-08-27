@@ -10,14 +10,14 @@ flush thread.
 |---|---|---|
 | application | `#[esp_rtos::main]` executor | **3** |
 | vblank ISR | LCD_CAM | — |
-| UI events (`ui_task`) | render thread's executor | **1** |
-| LVGL refresh (`timer_handler`, blocks) | render thread `on_idle` | **1** |
+| LVGL refresh (`timer_handler`, blocks) | render thread loop | **1** |
 
 No flush thread — DMA already scans. `wait_presented` blocks in
 `timer_handler` on the render thread, never in an async task.
 
-oxivgl: `Ui::init(Buffers::full)` + `run_events` + `ScanOut`. BSP: `RgbPanel`.
-Placement stays application-side (`examples/common/sched.rs`).
+oxivgl: `Ui::bind` + thread loop `timer_handler` + `ScanOut`. BSP: `RgbPanel`.
+The `ScanOut` glue lives in `examples/rgb_scanout.rs` (oxivgl is a
+dev-dependency; the library crate does not take it).
 
 ## Framebuffer mode
 

@@ -177,7 +177,7 @@ impl RgbPanel {
         Ok(Self { _disp: disp, _dma: dma })
     }
 
-    /// Called from the render task on the last LVGL flush of a frame.
+    /// Called from the render thread on the last LVGL flush of a frame.
     pub fn present(&self, fb: NonNull<u8>) {
         cache_writeback(fb.as_ptr(), FRAME_BYTES);
         PENDING.store(fb.as_ptr(), Ordering::Release);

@@ -30,13 +30,12 @@ heap = ["dep:esp-alloc", "dep:allocator-api2", "app-desc"]
 # External PSRAM heap support. Implies `heap`.
 psram = ["heap"]
 
-# Example aggregate — never enable in an application (duplicate panic/console).
-ex-common = [
+# rgb_scanout example only — never enable in an application (duplicate panic/console).
+ex-lvgl = [
     "display", "psram", "console-serial", "panic-handler", "app-desc",
     "dep:esp-rtos", "esp-rtos/embassy", "esp-rtos/esp-radio",
     "esp-alloc/internal-heap-stats",
 ]
-ex-lvgl = ["ex-common"]
 
 [dependencies]
 esp-alloc           = { version = "0.11.0", optional = true, features = ["esp32s31"] }
@@ -69,14 +68,13 @@ esp-backtrace        = { version = "0.20.0", features = ["esp32s31", "println"] 
 esp-println          = { version = "0.18.0", features = ["esp32s31", "log-04", "uart"], default-features = false }
 esp-rtos             = { version = "0.4.0", features = ["embassy", "esp32s31", "esp-radio"] }
 esp-radio-rtos-driver = { version = "0.4.0" }
-# Forgejo oxivgl. Flush pipeline comes in via `rtos-sem` (SemaphoreFlushSync
-# does not need oxivgl's `esp-hal` feature). oxivgl-sys is a path dep inside
+# Forgejo oxivgl. ScanOut + `rtos-sem`. oxivgl-sys is a path dep inside
 # that git tree — do not resolve it from crates.io or the halves drift.
 oxivgl = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "151a82a3e102fb7e7a55eb1f7e7be74ec240b349", features = ["log-04", "rtos-sem"] }
 
 [[example]]
-name = "lvgl_threads"
-path = "examples/lvgl_threads.rs"
+name = "rgb_scanout"
+path = "examples/rgb_scanout.rs"
 required-features = ["ex-lvgl"]
 
 [profile.dev]
