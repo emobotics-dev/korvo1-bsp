@@ -10,7 +10,10 @@ pub mod ppa;
 pub mod ppa_lvgl;
 
 use esp_hal::{
-    peripherals::{CPU_CTRL, FROM_CPU_INTR0, FROM_CPU_INTR1, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR, Peripherals},
+    peripherals::{
+        CPU_CTRL, ECC, FROM_CPU_INTR0, FROM_CPU_INTR1, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR,
+        Peripherals, WIFI,
+    },
     timer::AnyTimer,
 };
 pub use korvo::Board;
@@ -36,4 +39,14 @@ pub struct SystemResources<'a> {
     pub timer1: AnyTimer<'a>,
     pub cpu_ctrl: CPU_CTRL<'a>,
     pub lpwr: LPWR<'a>,
+    /// The radio. Here rather than in [`Board`] because it has no pins: the
+    /// pin map states what this board wires up, and Wi-Fi wires up nothing.
+    /// `Board::split` consumes `Peripherals` whole, so a consumer cannot reach
+    /// it any other way without stealing the singleton.
+    pub wifi: WIFI<'a>,
+    /// The ECC accelerator. Here for the same reason as [`Self::wifi`]: it has
+    /// no pins, and `Board::split` consumes `Peripherals` whole, so a consumer
+    /// cannot reach it without stealing the singleton — which would hand out a
+    /// second handle to a peripheral something else may already be driving.
+    pub ecc: ECC<'a>,
 }

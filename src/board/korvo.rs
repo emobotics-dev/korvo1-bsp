@@ -84,6 +84,8 @@ impl Board {
             timer1: AnyTimer::from(tg1.timer0),
             cpu_ctrl: peripherals.CPU_CTRL,
             lpwr: peripherals.LPWR,
+            wifi: peripherals.WIFI,
+            ecc: peripherals.ECC,
         };
 
         Board {
