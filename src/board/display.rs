@@ -1,0 +1,438 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! 800×480 RGB565 panel on LCD_CAM + AXI DMA.
+//!
+//! esp-hal 1.2.0-rc.0 does not yet expose LCD_CAM on ESP32-S31
+//! (`rgb_display` is `not_supported`). This module talks to the PAC
+//! (`LCD_CAM`, `AXI_DMA`, `HP_SYS_CLKRST`) until the HAL grows the driver.
+//!
+//! oxivgl scan-out: LVGL DIRECT into two PSRAM framebuffers;
+//! [`RgbPanel::present`] swaps the DMA scan pointer on vblank.
+
+use core::{
+    convert::Infallible,
+    mem::MaybeUninit,
+    ptr::NonNull,
+    sync::atomic::{AtomicPtr, Ordering},
+};
+
+use esp_hal::{
+    Blocking,
+    dma::Channel,
+    gpio::{Level, Output, OutputConfig, OutputSignal, interconnect::PeripheralOutput},
+    interrupt::{InterruptHandler, Priority, bind_handler},
+    peripherals::Interrupt,
+};
+
+use crate::board::{SCREEN_H, SCREEN_W, korvo::LcdResources};
+
+/// HAL DMA channel token. `Channel::new` holds `PeripheralGuard` so AXI GDMA
+/// stays clocked (`disable_peripherals` gates it at boot).
+type LcdDma = Channel<Blocking, esp_hal::peripherals::DMA_AXI_CH0<'static>>;
+
+/// RGB565 framebuffer size in bytes.
+pub const FRAME_BYTES: usize = SCREEN_W as usize * SCREEN_H as usize * 2;
+
+/// Two full-screen PSRAM framebuffers. `Copy` so the panel and LVGL can share
+/// the same pair without `&'static mut [u8]` or `static mut` pointers.
+#[derive(Clone, Copy, Debug)]
+pub struct FramePair {
+    a: NonNull<u8>,
+    b: NonNull<u8>,
+}
+
+// SAFETY: two PSRAM addresses; exclusivity is the panel + render thread.
+unsafe impl Send for FramePair {}
+unsafe impl Sync for FramePair {}
+
+impl FramePair {
+    /// Carve two [`FRAME_BYTES`] RGB565 buffers from mapped PSRAM, 64-byte
+    /// aligned.
+    pub fn carve(psram: &'static mut [MaybeUninit<u8>]) -> Result<Self, DisplayError> {
+        const ALIGN: usize = 64;
+        let off = psram.as_mut_ptr().align_offset(ALIGN);
+        if psram.len() < off + FRAME_BYTES * 2 {
+            return Err(DisplayError::Framebuffer);
+        }
+        let mem = &mut psram[off..off + FRAME_BYTES * 2];
+        for b in mem.iter_mut() {
+            b.write(0);
+        }
+        let base = mem.as_mut_ptr().cast::<u8>();
+        let a = NonNull::new(base).ok_or(DisplayError::Framebuffer)?;
+        let b = NonNull::new(base.wrapping_add(FRAME_BYTES)).ok_or(DisplayError::Framebuffer)?;
+        Ok(Self { a, b })
+    }
+
+    /// First buffer.
+    pub fn a(self) -> NonNull<u8> {
+        self.a
+    }
+
+    /// Second buffer.
+    pub fn b(self) -> NonNull<u8> {
+        self.b
+    }
+}
+
+/// Espressif BSP timings for SUB3 / ST7262E43.
+/// 928×548 totals at 18 MHz → ~35 Hz scan, not 60.
+const PCLK_HZ: u32 = 18_000_000;
+const HSYNC_PULSE: u32 = 40;
+const HSYNC_BACK: u32 = 40;
+const HSYNC_FRONT: u32 = 48;
+const VSYNC_PULSE: u32 = 23;
+const VSYNC_BACK: u32 = 32;
+const VSYNC_FRONT: u32 = 13;
+
+/// Bytes per DMA descriptor: two scanlines (fits the 12-bit size field).
+const DESC_BYTES: usize = SCREEN_W as usize * 2 * 2;
+const DESC_COUNT: usize = FRAME_BYTES / DESC_BYTES;
+
+/// AXI DMA trigger ID for LCD0 (`SOC_GDMA_TRIG_PERIPH_LCD0`).
+const AXI_PERI_LCD0: u8 = 0;
+
+#[derive(Clone, Copy)]
+#[repr(C, align(8))]
+struct DmaDesc {
+    dw0: u32,
+    buffer: *mut u8,
+    next: *mut DmaDesc,
+}
+
+// SAFETY: filled in [`RgbPanel::new`] before DMA starts, then read by AXI DMA.
+static mut DESCS0: [DmaDesc; DESC_COUNT] =
+    [DmaDesc { dw0: 0, buffer: core::ptr::null_mut(), next: core::ptr::null_mut() }; DESC_COUNT];
+static mut DESCS1: [DmaDesc; DESC_COUNT] =
+    [DmaDesc { dw0: 0, buffer: core::ptr::null_mut(), next: core::ptr::null_mut() }; DESC_COUNT];
+
+static PENDING: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+static CURRENT: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+static RING0: AtomicPtr<DmaDesc> = AtomicPtr::new(core::ptr::null_mut());
+static RING1: AtomicPtr<DmaDesc> = AtomicPtr::new(core::ptr::null_mut());
+static FB0: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+static FB1: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+static VBLANK_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+static VBLANK_CTX: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Errors from RGB panel bring-up or blit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayError {
+    /// Framebuffer is the wrong size.
+    Framebuffer,
+    /// Rectangle is outside the panel.
+    Bounds,
+}
+
+impl From<Infallible> for DisplayError {
+    fn from(e: Infallible) -> Self {
+        match e {}
+    }
+}
+
+/// Running RGB panel: DMA scans one of two PSRAM framebuffers.
+///
+/// LVGL DIRECT draws into the back buffer; [`present`] queues a vblank swap.
+pub struct RgbPanel {
+    _disp: Output<'static>,
+    _dma: LcdDma,
+}
+
+// SAFETY: DMA/IRQ state lives in the atomics below; the struct is a token.
+unsafe impl Send for RgbPanel {}
+unsafe impl Sync for RgbPanel {}
+
+impl RgbPanel {
+    /// Bring up LCD_CAM RGB + AXI DMA looping over the first frame of `frames`.
+    pub fn new(lcd: LcdResources, frames: FramePair) -> Result<Self, DisplayError> {
+        enable_lcd_clocks();
+        let lcd = mux_lcd_pins(lcd);
+        // HAL `disable_peripherals` clears `axi_pdma_ctrl0.sys_clk_en`.
+        // `Channel::new` takes the guard, pulses reset, then
+        // `init_axi_dma_racey` (windows + AXI FSM). PAC writes without the
+        // guard leave DATE = 0.
+        let dma = Channel::new(lcd.dma);
+        let disp = Output::new(lcd.disp, Level::High, OutputConfig::default());
+        configure_lcd_cam();
+
+        let p0 = frames.a.as_ptr();
+        let p1 = frames.b.as_ptr();
+        // SAFETY: exclusive init; rings live for the program; DMA reads them after.
+        unsafe {
+            let r0 = fill_ring(&mut *core::ptr::addr_of_mut!(DESCS0), p0);
+            let r1 = fill_ring(&mut *core::ptr::addr_of_mut!(DESCS1), p1);
+            RING0.store(r0, Ordering::Relaxed);
+            RING1.store(r1, Ordering::Relaxed);
+            FB0.store(p0, Ordering::Relaxed);
+            FB1.store(p1, Ordering::Relaxed);
+            CURRENT.store(p0, Ordering::Relaxed);
+            cache_writeback(p0, FRAME_BYTES);
+            cache_writeback(p1, FRAME_BYTES);
+            cache_writeback(r0.cast::<u8>(), core::mem::size_of::<[DmaDesc; DESC_COUNT]>());
+            cache_writeback(r1.cast::<u8>(), core::mem::size_of::<[DmaDesc; DESC_COUNT]>());
+            start_axi_dma(r0);
+        }
+
+        start_lcd();
+        enable_vsync_irq();
+
+        Ok(Self { _disp: disp, _dma: dma })
+    }
+
+    /// Called from the render thread on the last LVGL flush of a frame.
+    pub fn present(&self, fb: NonNull<u8>) {
+        cache_writeback(fb.as_ptr(), FRAME_BYTES);
+        PENDING.store(fb.as_ptr(), Ordering::Release);
+    }
+
+    /// ISR calls `hook(ctx)` after a queued present is scanned. `hook` must be
+    /// ISR-safe (typically an RTOS semaphore give).
+    pub fn set_vblank_hook(&self, hook: fn(*mut ()), ctx: *mut ()) {
+        VBLANK_CTX.store(ctx, Ordering::Release);
+        VBLANK_HOOK.store(hook as *mut (), Ordering::Release);
+    }
+}
+
+fn fill_ring(descs: &mut [DmaDesc; DESC_COUNT], fb: *mut u8) -> *mut DmaDesc {
+    let base = descs.as_mut_ptr();
+    for i in 0..DESC_COUNT {
+        let last = i + 1 == DESC_COUNT;
+        let suc_eof = u32::from(last);
+        let d = &mut descs[i];
+        d.dw0 = (DESC_BYTES as u32) | ((DESC_BYTES as u32) << 12) | (suc_eof << 30) | (1 << 31);
+        d.buffer = fb.wrapping_add(i * DESC_BYTES);
+        d.next = if last { base } else { base.wrapping_add(i + 1) };
+    }
+    base
+}
+
+/// ROM L1 D-cache writeback. AXI DMA reads PSRAM/SRAM, not the CPU cache.
+fn cache_writeback(addr: *const u8, size: usize) {
+    const CACHE_MAP_L1_DCACHE: u32 = 1 << 4;
+    unsafe extern "C" {
+        fn Cache_WriteBack_Addr(map: u32, addr: u32, size: u32);
+    }
+    // SAFETY: `addr`..`addr+size` is the live framebuffer or descriptor ring.
+    unsafe { Cache_WriteBack_Addr(CACHE_MAP_L1_DCACHE, addr as u32, size as u32) };
+}
+
+unsafe fn start_axi_dma(ring: *mut DmaDesc) {
+    let axi = unsafe { &*esp32s31::AXI_DMA::PTR };
+    // HAL `init_axi_dma_racey`: clock the block, reset AXI FSMs, open the
+    // SRAM/PSRAM windows. Without the windows DMA cannot fetch descriptors
+    // (0x2F00_0000) or PSRAM pixels (0x4000_0000).
+    axi.misc_conf().modify(|_, w| {
+        w.axim_rst_rd_inter().set_bit();
+        w.axim_rst_wr_inter().set_bit()
+    });
+    axi.misc_conf().modify(|_, w| {
+        w.axim_rst_rd_inter().clear_bit();
+        w.axim_rst_wr_inter().clear_bit();
+        w.clk_en().set_bit()
+    });
+    axi.intr_mem_start_addr().write(|w| unsafe { w.access_intr_mem_start_addr().bits(0x2F00_0000) });
+    axi.intr_mem_end_addr().write(|w| unsafe { w.access_intr_mem_end_addr().bits(0x2F07_FFFF) });
+    axi.extr_mem_start_addr().write(|w| unsafe { w.access_extr_mem_start_addr().bits(0x4000_0000) });
+    axi.extr_mem_end_addr().write(|w| unsafe { w.access_extr_mem_end_addr().bits(0x53FF_FFFF) });
+
+    let ch = axi.out_ch(0);
+    ch.out_conf0().modify(|_, w| w.out_rst().set_bit());
+    ch.out_conf0().modify(|_, w| w.out_rst().clear_bit());
+    ch.out_peri_sel().write(|w| unsafe { w.peri_out_sel().bits(AXI_PERI_LCD0) });
+    // Looping RGB ring: DMA must keep owner=1. auto_wrback+check_owner
+    // clears owner after the first frame, then each line underruns after
+    // ~1 pixel (white stripe on the left). Burst 64 matches ESP-IDF
+    // `dma_burst_size` on this board.
+    ch.out_conf1().modify(|_, w| w.out_check_owner().clear_bit());
+    ch.out_conf0().modify(|_, w| unsafe {
+        w.out_auto_wrback().clear_bit();
+        w.outdscr_burst_en().set_bit();
+        w.out_burst_size_sel().bits(3) // 64-byte
+    });
+    ch.out_link2().write(|w| unsafe { w.outlink_addr().bits(ring as u32) });
+    ch.out_link1().modify(|_, w| w.outlink_start().set_bit());
+}
+
+fn switch_scan(ring: *mut DmaDesc) {
+    let axi = unsafe { &*esp32s31::AXI_DMA::PTR };
+    let ch = axi.out_ch(0);
+    ch.out_link1().modify(|_, w| w.outlink_stop().set_bit());
+    ch.out_link2().modify(|_, w| unsafe { w.outlink_addr().bits(ring as u32) });
+    ch.out_link1().modify(|_, w| w.outlink_start().set_bit());
+}
+
+fn enable_vsync_irq() {
+    let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
+    lcd.lc_dma_int_ena().modify(|_, w| w.lcd_vsync_int_ena().set_bit());
+    bind_handler(Interrupt::LCD_CAM, InterruptHandler::new(lcd_vsync_irq, Priority::Priority1));
+}
+
+extern "C" fn lcd_vsync_irq() {
+    let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
+    lcd.lc_dma_int_clr().write(|w| w.lcd_vsync_int_clr().set_bit());
+
+    let pending = PENDING.swap(core::ptr::null_mut(), Ordering::AcqRel);
+    if !pending.is_null() && pending != CURRENT.load(Ordering::Relaxed) {
+        let ring = if pending == FB1.load(Ordering::Relaxed) {
+            RING1.load(Ordering::Relaxed)
+        } else {
+            RING0.load(Ordering::Relaxed)
+        };
+        if !ring.is_null() {
+            switch_scan(ring);
+        }
+        CURRENT.store(pending, Ordering::Release);
+    }
+    let hook = VBLANK_HOOK.load(Ordering::Acquire);
+    if !hook.is_null() {
+        let ctx = VBLANK_CTX.load(Ordering::Acquire);
+        // SAFETY: set_vblank_hook stored `fn(*mut ())`.
+        let f: fn(*mut ()) = unsafe { core::mem::transmute(hook) };
+        f(ctx);
+    }
+}
+
+fn connect_one(pin: impl PeripheralOutput<'static>, signal: OutputSignal) {
+    let pin = pin.into();
+    pin.apply_output_config(&OutputConfig::default());
+    pin.set_output_enable(true);
+    signal.connect_to(&pin);
+}
+
+fn enable_lcd_clocks() {
+    let clkrst = unsafe { &*esp32s31::HP_SYS_CLKRST::PTR };
+    // SAFETY: LCD_CAM is otherwise unclaimed (not in the esp-hal peripheral
+    // set); we own its clocks for the rest of the program.
+    unsafe {
+        clkrst.lcdcam_lcdcam_ctrl0().modify(|_, w| {
+            w.clk_en().set_bit();
+            w.clk_src_sel().bits(1); // PLL120M core
+            w.clk_div_num().bits(1); // div 2
+            w.clk_div_denominator().bits(0);
+            w.clk_div_numerator().bits(0)
+        });
+        clkrst.lcdcam_ctrl0().modify(|_, w| {
+            w.apb_clk_en().set_bit();
+            w.sys_clk_en().set_bit()
+        });
+        clkrst.lcdcam_ctrl0().modify(|_, w| w.apb_rst_en().set_bit());
+        clkrst.lcdcam_ctrl0().modify(|_, w| w.apb_rst_en().clear_bit());
+        clkrst.lcdcam_ctrl0().modify(|_, w| w.rst_en().set_bit());
+        clkrst.lcdcam_ctrl0().modify(|_, w| w.rst_en().clear_bit());
+        clkrst.lcdcam_lcd_ctrl0().modify(|_, w| {
+            w.clk_en().set_bit();
+            w.clk_src_sel().bits(1); // PLL160M
+            w.clk_div_num().bits(0); // div 1 → 160 MHz LCD_CLK
+            w.clk_div_denominator().bits(0);
+            w.clk_div_numerator().bits(0)
+        });
+        clkrst.ref_160m_ctrl0().modify(|_, w| w.clk_en().set_bit());
+        clkrst.ref_120m_ctrl0().modify(|_, w| w.clk_en().set_bit());
+        clkrst.lcdcam_ctrl0().modify(|_, w| w.force_norst().set_bit());
+        clkrst.axi_pdma_ctrl0().modify(|_, w| w.sys_clk_en().set_bit());
+        clkrst.axi_pdma_ctrl0().modify(|_, w| w.rst_en().set_bit());
+        clkrst.axi_pdma_ctrl0().modify(|_, w| w.rst_en().clear_bit());
+        clkrst.axi_pdma_ctrl0().modify(|_, w| w.force_norst().set_bit());
+    }
+}
+
+fn configure_lcd_cam() {
+    let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
+    unsafe {
+        lcd.lcd_user().modify(|_, w| w.lcd_reset().set_bit());
+        lcd.lcd_misc().modify(|_, w| w.lcd_afifo_reset().set_bit());
+
+        // PAC: lcd_clk_sel 0/3 = no clock (reset is 0). CLK160 + /1 → LCD_CLK
+        // 160 MHz; PCLK = LCD_CLK / 9 ≈ 17.8 MHz. clk_en opens the reg gate.
+        lcd.lcd_clock().modify(|_, w| {
+            w.clk_en().set_bit();
+            w.lcd_clk_sel().bits(2);
+            w.lcd_clkm_div_num().bits(1);
+            w.lcd_clkm_div_a().bits(0);
+            w.lcd_clkm_div_b().bits(0);
+            w.lcd_clk_equ_sysclk().clear_bit();
+            w.lcd_clkcnt_n().bits(8);
+            w.lcd_ck_idle_edge().clear_bit();
+            w.lcd_ck_out_edge().set_bit()
+        });
+
+        lcd.lcd_user().modify(|_, w| {
+            w.lcd_cmd().clear_bit();
+            w.lcd_dummy().clear_bit();
+            w.lcd_dout().set_bit();
+            w.lcd_byte_mode().bits(1); // 16-bit DMA stride
+            w.lcd_always_out_en().set_bit()
+        });
+        lcd.lcd_misc().modify(|_, w| {
+            w.lcd_rgb_mode_en().set_bit();
+            w.lcd_wire_mode().bits(1); // 16-bit wire
+            w.lcd_next_frame_en().set_bit();
+            w.lcd_bk_en().set_bit();
+            w.lcd_vfk_cyclelen().bits(0);
+            w.lcd_vbk_cyclelen().bits(0)
+        });
+
+        let hsw = HSYNC_PULSE;
+        let hbp = HSYNC_BACK;
+        let hfp = HSYNC_FRONT;
+        let vsw = VSYNC_PULSE;
+        let vbp = VSYNC_BACK;
+        let vfp = VSYNC_FRONT;
+        lcd.lcd_rgb_ctrl().modify(|_, w| {
+            w.lcd_hsync_width().bits((hsw - 1) as u8);
+            w.lcd_vsync_width().bits((vsw - 1) as u16);
+            w.lcd_hs_blank_en().set_bit();
+            w.lcd_hsync_idle_pol().set_bit();
+            w.lcd_vsync_idle_pol().set_bit();
+            w.lcd_de_idle_pol().clear_bit();
+            w.lcd_hsync_position().bits(0)
+        });
+        lcd.lcd_rgb_blank().modify(|_, w| {
+            w.lcd_hb_front().bits((hbp + hsw - 1) as u16);
+            w.lcd_vb_front().bits((vbp + vsw - 1) as u16)
+        });
+        lcd.lcd_rgb_horizontal().modify(|_, w| {
+            w.lcd_ha_width().bits(u16::from(SCREEN_W) - 1);
+            w.lcd_ht_width().bits((hsw + hbp + u32::from(SCREEN_W) + hfp - 1) as u16)
+        });
+        lcd.lcd_rgb_vertical().modify(|_, w| {
+            w.lcd_va_height().bits(u16::from(SCREEN_H) - 1);
+            w.lcd_vt_height().bits((vsw + vbp + u32::from(SCREEN_H) + vfp - 1) as u16)
+        });
+
+        lcd.lcd_user().modify(|_, w| w.lcd_update().set_bit());
+    }
+    let _ = PCLK_HZ;
+}
+
+fn start_lcd() {
+    let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
+    lcd.lcd_user().modify(|_, w| w.lcd_update().set_bit());
+    lcd.lcd_user().modify(|_, w| w.lcd_start().set_bit());
+}
+
+/// Mux LCD pads onto their native IOMUX function (F3 `LCD_DATA*` /
+/// `LCD_PCLK` / …). HAL `connect_to` selects that AF when the pad table
+/// matches; it does not force the GPIO matrix. Called from [`RgbPanel::new`].
+pub(crate) fn mux_lcd_pins(lcd: LcdResources) -> LcdResources {
+    connect_one(unsafe { lcd.data0.clone_unchecked() }, OutputSignal::LCD_DATA0);
+    connect_one(unsafe { lcd.data1.clone_unchecked() }, OutputSignal::LCD_DATA1);
+    connect_one(unsafe { lcd.data2.clone_unchecked() }, OutputSignal::LCD_DATA2);
+    connect_one(unsafe { lcd.data3.clone_unchecked() }, OutputSignal::LCD_DATA3);
+    connect_one(unsafe { lcd.data4.clone_unchecked() }, OutputSignal::LCD_DATA4);
+    connect_one(unsafe { lcd.data5.clone_unchecked() }, OutputSignal::LCD_DATA5);
+    connect_one(unsafe { lcd.data6.clone_unchecked() }, OutputSignal::LCD_DATA6);
+    connect_one(unsafe { lcd.data7.clone_unchecked() }, OutputSignal::LCD_DATA7);
+    connect_one(unsafe { lcd.data8.clone_unchecked() }, OutputSignal::LCD_DATA8);
+    connect_one(unsafe { lcd.data9.clone_unchecked() }, OutputSignal::LCD_DATA9);
+    connect_one(unsafe { lcd.data10.clone_unchecked() }, OutputSignal::LCD_DATA10);
+    connect_one(unsafe { lcd.data11.clone_unchecked() }, OutputSignal::LCD_DATA11);
+    connect_one(unsafe { lcd.data12.clone_unchecked() }, OutputSignal::LCD_DATA12);
+    connect_one(unsafe { lcd.data13.clone_unchecked() }, OutputSignal::LCD_DATA13);
+    connect_one(unsafe { lcd.data14.clone_unchecked() }, OutputSignal::LCD_DATA14);
+    connect_one(unsafe { lcd.data15.clone_unchecked() }, OutputSignal::LCD_DATA15);
+    connect_one(unsafe { lcd.pclk.clone_unchecked() }, OutputSignal::LCD_PCLK);
+    connect_one(unsafe { lcd.hsync.clone_unchecked() }, OutputSignal::LCD_H_SYNC);
+    connect_one(unsafe { lcd.vsync.clone_unchecked() }, OutputSignal::LCD_V_SYNC);
+    connect_one(unsafe { lcd.de.clone_unchecked() }, OutputSignal::LCD_H_ENABLE);
+    lcd
+}

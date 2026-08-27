@@ -1,0 +1,6 @@
+/target/
+Cargo.lock
+/work/
+/hil.toml
+.cargo/credentials.toml
+/.claude/

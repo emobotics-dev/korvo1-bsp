@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Global heap ownership + external PSRAM integration.
+//!
+//! Same contract as `m5stack-core::mem`: [`init_heap`] owns DRAM region sizes;
+//! PSRAM is a separate, explicit [`psram_map`] / [`psram_split`].
+//!
+//! S31 DRAM is ~491 KiB (`0x2F00_0000..0x2F07_AFC0`) plus ~8 KiB of reclaimable
+//! ROM stack (`dram2_uninit`). The two RGB565 framebuffers (1.46 MiB) live
+//! in the 16 MiB octal PSRAM.
+
+#[cfg(feature = "psram")]
+use core::mem::MaybeUninit;
+
+use allocator_api2::vec::Vec;
+pub use esp_alloc::{AnyMemory, ExternalMemory, InternalMemory};
+#[cfg(feature = "psram")]
+use esp_hal::peripherals::PSRAM;
+
+/// Heap size profile — DRAM region sizes for a workload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeapProfile {
+    /// Typical firmware: reclaimed-ROM + a slice of DRAM.
+    Default,
+    /// LVGL UI: DRAM for the object/style pool. Framebuffer is PSRAM, private.
+    Lvgl,
+}
+
+/// Register the global heap's DRAM regions for `profile`.
+pub fn init_heap(profile: HeapProfile) {
+    match profile {
+        HeapProfile::Default => crate::init_heap_sized!(reclaimed: 8 * 1024, dram: 64 * 1024),
+        HeapProfile::Lvgl => crate::init_heap_sized!(dram: 96 * 1024),
+    }
+}
+
+/// Register DRAM regions at explicit sizes. A macro because `heap_allocator!`
+/// sizes a `static`.
+#[macro_export]
+macro_rules! init_heap_sized {
+    (reclaimed: $reclaimed:expr, dram: $dram:expr) => {{
+        $crate::esp_alloc::heap_allocator!(#[$crate::esp_hal::ram(reclaimed)] size: $reclaimed);
+        $crate::esp_alloc::heap_allocator!(size: $dram);
+    }};
+    (reclaimed: $reclaimed:expr) => {{
+        $crate::esp_alloc::heap_allocator!(#[$crate::esp_hal::ram(reclaimed)] size: $reclaimed);
+    }};
+    (dram: $dram:expr) => {{
+        $crate::esp_alloc::heap_allocator!(size: $dram);
+    }};
+}
+
+/// Map the board's external PSRAM and return the whole region as a private
+/// slice. Nothing is registered with the global heap.
+#[cfg(feature = "psram")]
+pub fn psram_map(psram: PSRAM<'static>) -> &'static mut [MaybeUninit<u8>] {
+    let psram = esp_hal::psram::Psram::new(psram, Default::default());
+    let (base, total) = psram.raw_parts();
+    info!("PSRAM mapped: {} KiB private", total / 1024);
+    unsafe { core::slice::from_raw_parts_mut(base.cast::<MaybeUninit<u8>>(), total) }
+}
+
+/// A private PSRAM region plus the remainder registered globally.
+#[cfg(feature = "psram")]
+pub struct PsramSplit {
+    /// Exclusive region for a foreign allocator (or the RGB framebuffer).
+    pub private: &'static mut [MaybeUninit<u8>],
+}
+
+/// Carve `reserve` bytes private from PSRAM; register the rest globally.
+#[cfg(feature = "psram")]
+pub fn psram_split(psram: PSRAM<'static>, reserve: usize) -> Result<PsramSplit, &'static str> {
+    let mapped = psram_map(psram);
+    if reserve > mapped.len() {
+        return Err("psram_split reserve exceeds mapped PSRAM");
+    }
+    let (private, rest) = mapped.split_at_mut(reserve);
+    if !rest.is_empty() {
+        unsafe {
+            esp_alloc::HEAP.add_region(esp_alloc::HeapRegion::new(
+                rest.as_mut_ptr().cast(),
+                rest.len(),
+                esp_alloc::MemoryCapability::External.into(),
+            ));
+        }
+    }
+    Ok(PsramSplit { private })
+}
+
+/// Free bytes in internal DRAM regions.
+pub fn internal_free() -> usize {
+    esp_alloc::HEAP.free_caps(esp_alloc::MemoryCapability::Internal.into())
+}
+
+/// Free bytes in the external (PSRAM) region of the global heap.
+pub fn external_free() -> usize {
+    esp_alloc::HEAP.free_caps(esp_alloc::MemoryCapability::External.into())
+}
+
+/// A zeroed byte buffer in internal DRAM, suitable as a DMA descriptor arena.
+pub fn dma_buffer(len: usize) -> Vec<u8, InternalMemory> {
+    let mut v = Vec::with_capacity_in(len, InternalMemory);
+    v.resize(len, 0);
+    v
+}
+
+/// No-op: S31 can DMA from PSRAM.
+#[inline]
+pub fn assert_dma_capable(_buf: &[u8]) {}
