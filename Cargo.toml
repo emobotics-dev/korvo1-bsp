@@ -81,6 +81,11 @@ esp-radio-rtos-driver = { version = "0.4.0" }
 oxivgl = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "97a5d854f91dce0c00e0f8224cb6cc45c3b48922", features = ["log-04", "rtos-sem"] }
 
 [[example]]
+name = "lvgl_input"
+path = "examples/lvgl_input.rs"
+required-features = ["ex-lvgl"]
+
+[[example]]
 name = "rgb_scanout"
 path = "examples/rgb_scanout.rs"
 required-features = ["ex-lvgl"]
