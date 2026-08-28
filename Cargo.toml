@@ -78,7 +78,7 @@ esp-rtos             = { version = "0.4.0", features = ["embassy", "esp32s31", "
 esp-radio-rtos-driver = { version = "0.4.0" }
 # Forgejo oxivgl. ScanOut + `rtos-sem`. oxivgl-sys is a path dep inside
 # that git tree — do not resolve it from crates.io or the halves drift.
-oxivgl = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "dace0a823c33b177434a63f8715444c5c017abb3", features = ["log-04", "rtos-sem"] }
+oxivgl = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "97a5d854f91dce0c00e0f8224cb6cc45c3b48922", features = ["log-04", "rtos-sem"] }
 
 [[example]]
 name = "rgb_scanout"

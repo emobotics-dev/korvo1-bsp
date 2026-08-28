@@ -83,6 +83,14 @@ fn vblank_give(ctx: *mut ()) {
     }
     // SAFETY: `leak` passed this `RgbScanOut` as ctx.
     let d = unsafe { &*ctx.cast::<RgbScanOut>() };
+    // The swap has landed by this frame boundary, so the frame LVGL handed
+    // over is now on the panel: report it flushed. Doing this here rather than
+    // at queue time is what makes LVGL's own wait_for_flushing meaningful when
+    // it synchronises the two DIRECT buffers.
+    // The display handler retires the pending swap before calling this hook,
+    // so the frame LVGL handed over is on the panel by now. No-ops when there
+    // was nothing queued.
+    oxivgl::scanout::notify_presented();
     d.handle().try_give_from_isr(None);
 }
 
