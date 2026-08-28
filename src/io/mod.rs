@@ -18,3 +18,4 @@ pub const fn input_caps() -> InputCaps {
 }
 
 pub mod console;
+pub mod shared_i2c;
