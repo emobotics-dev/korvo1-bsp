@@ -4,6 +4,10 @@
 #[cfg(feature = "display")]
 pub mod display;
 pub mod korvo;
+#[cfg(feature = "display")]
+pub mod ppa;
+#[cfg(feature = "lvgl-ppa")]
+pub mod ppa_lvgl;
 
 use esp_hal::{
     peripherals::{CPU_CTRL, FROM_CPU_INTR0, FROM_CPU_INTR1, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR, Peripherals},
