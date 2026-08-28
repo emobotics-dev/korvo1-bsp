@@ -184,6 +184,7 @@ impl RgbPanel {
         // `init_axi_dma_racey` (windows + AXI FSM). PAC writes without the
         // guard leave DATE = 0.
         let dma = Channel::new(lcd.dma);
+        // High deselects the SPI panel bus SUB3 does not use; see `LcdResources`.
         let disp = Output::new(lcd.disp, Level::High, OutputConfig::default());
         configure_lcd_cam();
 
