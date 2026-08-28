@@ -6,7 +6,8 @@
 //! (`LCD_CAM`, `AXI_DMA`, `HP_SYS_CLKRST`) until the HAL grows the driver.
 //!
 //! oxivgl scan-out: LVGL DIRECT into two PSRAM framebuffers;
-//! [`RgbPanel::present`] swaps the DMA scan pointer on vblank.
+//! [`RgbPanel::present`] swaps the DMA scan pointer on vblank at
+//! [`REFRESH_HZ`].
 
 use core::{
     convert::Infallible,
@@ -74,15 +75,42 @@ impl FramePair {
     }
 }
 
-/// Espressif BSP timings for SUB3 / ST7262E43.
-/// 928×548 totals at 18 MHz → ~35 Hz scan, not 60.
-const PCLK_HZ: u32 = 18_000_000;
+/// Timings for SUB3 / ST7262E43 at 30 Hz — the Espressif BSP porches, with
+/// only the pixel clock chosen for us.
+///
+/// The pixel clock is the binding constraint, not the panel. With the
+/// framebuffer in PSRAM the scan DMA and the CPU share that bus, so a faster
+/// clock starves the scan FIFO: the picture then shows a black band where it
+/// ran dry and resumes a few pixels out of phase. Swept under a real LVGL
+/// workload, per 300 frames:
+///
+/// | PCLK | underruns |
+/// |---|---|
+/// | 32.0 MHz | 29 |
+/// | 26.7 MHz and below | 0 |
+///
+/// 60 Hz needs 32 MHz with these porches and is therefore not available while
+/// the CPU renders into PSRAM — ESP-IDF's own RGB example runs this panel at
+/// 18 MHz for the same reason. 30 Hz is what the application needs, and asking
+/// for half the scan bandwidth gives it back to the CPU, which shares the bus.
+const LCD_CLK_HZ: u32 = 160_000_000;
+/// `lcd_clkcnt_n` + 1. PCLK = 16 MHz, giving 31.5 Hz with these porches and
+/// ample margin below the measured limit.
+const PCLK_DIV: u32 = 10;
+const PCLK_HZ: u32 = LCD_CLK_HZ / PCLK_DIV;
 const HSYNC_PULSE: u32 = 40;
 const HSYNC_BACK: u32 = 40;
 const HSYNC_FRONT: u32 = 48;
 const VSYNC_PULSE: u32 = 23;
 const VSYNC_BACK: u32 = 32;
 const VSYNC_FRONT: u32 = 13;
+
+/// Total clocks per frame, blanking included.
+const FRAME_CLOCKS: u32 = (HSYNC_PULSE + HSYNC_BACK + SCREEN_W as u32 + HSYNC_FRONT)
+    * (VSYNC_PULSE + VSYNC_BACK + SCREEN_H as u32 + VSYNC_FRONT);
+/// Scan-out rate the timings above produce.
+pub const REFRESH_HZ: u32 = PCLK_HZ / FRAME_CLOCKS;
+const _: () = assert!(REFRESH_HZ == 31, "timings must stay within a hair of 30 Hz");
 
 /// Bytes per DMA descriptor: two scanlines (fits the 12-bit size field).
 const DESC_BYTES: usize = SCREEN_W as usize * 2 * 2;
@@ -107,10 +135,15 @@ static mut DESCS1: [DmaDesc; DESC_COUNT] =
 
 static PENDING: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
 static CURRENT: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+/// The ring the scan engine is currently looping on.
+static CURRENT_RING: AtomicPtr<DmaDesc> = AtomicPtr::new(core::ptr::null_mut());
 static RING0: AtomicPtr<DmaDesc> = AtomicPtr::new(core::ptr::null_mut());
 static RING1: AtomicPtr<DmaDesc> = AtomicPtr::new(core::ptr::null_mut());
 static FB0: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
 static FB1: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+/// Scan-out FIFO underruns since boot. A non-zero count means the memory path
+/// cannot feed the pixel clock, which walks the image sideways.
+static UNDERRUNS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static VBLANK_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 static VBLANK_CTX: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -165,6 +198,7 @@ impl RgbPanel {
             FB0.store(p0, Ordering::Relaxed);
             FB1.store(p1, Ordering::Relaxed);
             CURRENT.store(p0, Ordering::Relaxed);
+            CURRENT_RING.store(r0, Ordering::Relaxed);
             cache_writeback(p0, FRAME_BYTES);
             cache_writeback(p1, FRAME_BYTES);
             cache_writeback(r0.cast::<u8>(), core::mem::size_of::<[DmaDesc; DESC_COUNT]>());
@@ -181,7 +215,56 @@ impl RgbPanel {
     /// Called from the render thread on the last LVGL flush of a frame.
     pub fn present(&self, fb: NonNull<u8>) {
         cache_writeback(fb.as_ptr(), FRAME_BYTES);
+        // Hand the chain over here rather than from the vblank ISR. Re-pointing
+        // it takes effect at the next frame boundary either way, so doing it
+        // now means the very next vblank *is* the swap and can report the
+        // present immediately — deferring the report instead costs a whole
+        // frame and halves the rate.
+        if fb.as_ptr() != CURRENT.load(Ordering::Acquire) {
+            let ring = if fb.as_ptr() == FB1.load(Ordering::Relaxed) {
+                RING1.load(Ordering::Relaxed)
+            } else {
+                RING0.load(Ordering::Relaxed)
+            };
+            if !ring.is_null() {
+                switch_scan(ring);
+            }
+        }
         PENDING.store(fb.as_ptr(), Ordering::Release);
+    }
+
+    /// Whether a presented frame has yet to reach the panel.
+    ///
+    /// The vblank hook fires every frame boundary, so a token says nothing
+    /// about a particular present. Wait while this is true - and not at all
+    /// when nothing was presented, which would block until some later frame.
+    pub fn present_pending(&self) -> bool {
+        !PENDING.load(Ordering::Acquire).is_null()
+    }
+
+    /// Retune the pixel clock at runtime, for measuring what the memory path
+    /// sustains. `div` is `lcd_clkcnt_n + 1`, so PCLK is `LCD_CLK_HZ / div`.
+    ///
+    /// Scan-out keeps running across the change; the frame simply gets longer
+    /// or shorter. Intended for bring-up measurement, not production use.
+    pub fn set_pclk_div(&self, div: u32) {
+        let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
+        // SAFETY: `lcd_clkcnt_n` is a plain divider field.
+        unsafe {
+            lcd.lcd_clock().modify(|_, w| w.lcd_clkcnt_n().bits((div.clamp(2, 64) - 1) as u8));
+            lcd.lcd_user().modify(|_, w| w.lcd_update().set_bit());
+        }
+    }
+
+    /// Reset the underrun tally, so a measurement window starts clean.
+    pub fn clear_underruns(&self) {
+        UNDERRUNS.store(0, Ordering::Relaxed);
+    }
+
+    /// Scan-out FIFO underruns since boot. Any growth means the pixel clock
+    /// outruns PSRAM, which shows up as the picture drifting sideways.
+    pub fn underruns(&self) -> u32 {
+        UNDERRUNS.load(Ordering::Relaxed)
     }
 
     /// ISR calls `hook(ctx)` after a queued present is scanned. `hook` must be
@@ -205,14 +288,25 @@ fn fill_ring(descs: &mut [DmaDesc; DESC_COUNT], fb: *mut u8) -> *mut DmaDesc {
     base
 }
 
+const CACHE_MAP_L1_DCACHE: u32 = 1 << 4;
+
 /// ROM L1 D-cache writeback. AXI DMA reads PSRAM/SRAM, not the CPU cache.
-fn cache_writeback(addr: *const u8, size: usize) {
-    const CACHE_MAP_L1_DCACHE: u32 = 1 << 4;
+pub(crate) fn cache_writeback(addr: *const u8, size: usize) {
     unsafe extern "C" {
         fn Cache_WriteBack_Addr(map: u32, addr: u32, size: u32);
     }
-    // SAFETY: `addr`..`addr+size` is the live framebuffer or descriptor ring.
+    // SAFETY: `addr`..`addr+size` is the live framebuffer, sprite, or descriptor.
     unsafe { Cache_WriteBack_Addr(CACHE_MAP_L1_DCACHE, addr as u32, size as u32) };
+}
+
+/// Drop CPU copies after PPA/2D-DMA wrote PSRAM (present writeback would
+/// otherwise push stale lines over the hardware fill).
+pub(crate) fn cache_invalidate(addr: *const u8, size: usize) {
+    unsafe extern "C" {
+        fn Cache_Invalidate_Addr(map: u32, addr: u32, size: u32);
+    }
+    // SAFETY: region is a PSRAM buffer the 2D-DMA just wrote.
+    unsafe { Cache_Invalidate_Addr(CACHE_MAP_L1_DCACHE, addr as u32, size as u32) };
 }
 
 unsafe fn start_axi_dma(ring: *mut DmaDesc) {
@@ -252,34 +346,50 @@ unsafe fn start_axi_dma(ring: *mut DmaDesc) {
     ch.out_link1().modify(|_, w| w.outlink_start().set_bit());
 }
 
+/// Route the running scan into `ring` at the next frame boundary.
+///
+/// Stopping and restarting the DMA loses whatever the FIFO had already
+/// prefetched, so the pixel stream resumes a few pixels out of phase and the
+/// picture walks sideways a little on every present. Re-pointing the chain
+/// instead keeps the engine running: the ring being left flows into the new
+/// one, which loops on itself until the next present.
 fn switch_scan(ring: *mut DmaDesc) {
-    let axi = unsafe { &*esp32s31::AXI_DMA::PTR };
-    let ch = axi.out_ch(0);
-    ch.out_link1().modify(|_, w| w.outlink_stop().set_bit());
-    ch.out_link2().modify(|_, w| unsafe { w.outlink_addr().bits(ring as u32) });
-    ch.out_link1().modify(|_, w| w.outlink_start().set_bit());
+    let current = CURRENT_RING.swap(ring, Ordering::AcqRel);
+    let last = |base: *mut DmaDesc| base.wrapping_add(DESC_COUNT - 1);
+    // SAFETY: both rings live for the program; the DMA only reads them, and a
+    // patch it has already prefetched simply takes effect one frame later.
+    unsafe {
+        // The target must loop on itself before anything flows into it.
+        (*last(ring)).next = ring;
+        cache_writeback(last(ring).cast(), core::mem::size_of::<DmaDesc>());
+        if !current.is_null() && current != ring {
+            (*last(current)).next = ring;
+            cache_writeback(last(current).cast(), core::mem::size_of::<DmaDesc>());
+        }
+    }
 }
 
 fn enable_vsync_irq() {
     let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
-    lcd.lc_dma_int_ena().modify(|_, w| w.lcd_vsync_int_ena().set_bit());
+    lcd.lc_dma_int_ena().modify(|_, w| {
+        w.lcd_vsync_int_ena().set_bit();
+        w.lcd_underrun_int_ena().set_bit()
+    });
     bind_handler(Interrupt::LCD_CAM, InterruptHandler::new(lcd_vsync_irq, Priority::Priority1));
 }
 
 extern "C" fn lcd_vsync_irq() {
     let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
+    if lcd.lc_dma_int_raw().read().lcd_underrun_int_raw().bit_is_set() {
+        UNDERRUNS.fetch_add(1, Ordering::Relaxed);
+        lcd.lc_dma_int_clr().write(|w| w.lcd_underrun_int_clr().set_bit());
+    }
     lcd.lc_dma_int_clr().write(|w| w.lcd_vsync_int_clr().set_bit());
 
+    // The hand-over was programmed in `present`, so by this frame boundary the
+    // new ring is the one being scanned: retire it and report at full rate.
     let pending = PENDING.swap(core::ptr::null_mut(), Ordering::AcqRel);
-    if !pending.is_null() && pending != CURRENT.load(Ordering::Relaxed) {
-        let ring = if pending == FB1.load(Ordering::Relaxed) {
-            RING1.load(Ordering::Relaxed)
-        } else {
-            RING0.load(Ordering::Relaxed)
-        };
-        if !ring.is_null() {
-            switch_scan(ring);
-        }
+    if !pending.is_null() {
         CURRENT.store(pending, Ordering::Release);
     }
     let hook = VBLANK_HOOK.load(Ordering::Acquire);
@@ -350,7 +460,7 @@ fn configure_lcd_cam() {
             w.lcd_clkm_div_a().bits(0);
             w.lcd_clkm_div_b().bits(0);
             w.lcd_clk_equ_sysclk().clear_bit();
-            w.lcd_clkcnt_n().bits(8);
+            w.lcd_clkcnt_n().bits((PCLK_DIV - 1) as u8);
             w.lcd_ck_idle_edge().clear_bit();
             w.lcd_ck_out_edge().set_bit()
         });
@@ -401,7 +511,6 @@ fn configure_lcd_cam() {
 
         lcd.lcd_user().modify(|_, w| w.lcd_update().set_bit());
     }
-    let _ = PCLK_HZ;
 }
 
 fn start_lcd() {

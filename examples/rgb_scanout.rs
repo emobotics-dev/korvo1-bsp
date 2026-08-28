@@ -14,11 +14,14 @@ use alloc::boxed::Box;
 use core::{ffi::c_void, ptr::NonNull};
 
 use embassy_executor::Spawner;
+use esp_hal::time::Instant;
 use esp_radio_rtos_driver::semaphore::{SemaphoreHandle, SemaphoreKind, SemaphorePtr};
 use korvo1_bsp::{
     board::{
         self, SCREEN_H, SCREEN_W,
         display::{FRAME_BYTES, FramePair, RgbPanel},
+        ppa::{Ppa, Queue},
+        ppa_lvgl::{self, Park},
     },
     io::console::{self, Config, SerialResources},
     mem,
@@ -80,16 +83,40 @@ fn vblank_give(ctx: *mut ()) {
     }
     // SAFETY: `leak` passed this `RgbScanOut` as ctx.
     let d = unsafe { &*ctx.cast::<RgbScanOut>() };
+    // The swap has landed by this frame boundary, so the frame LVGL handed
+    // over is now on the panel: report it flushed. Doing this here rather than
+    // at queue time is what makes LVGL's own wait_for_flushing meaningful when
+    // it synchronises the two DIRECT buffers.
+    // The display handler retires the pending swap before calling this hook,
+    // so the frame LVGL handed over is on the panel by now. No-ops when there
+    // was nothing queued.
+    oxivgl::scanout::notify_presented();
     d.handle().try_give_from_isr(None);
 }
 
 impl ScanOut for RgbScanOut {
     fn present(&self, fb: NonNull<u8>) {
+        // The engine may still be writing this frame: ops are left in flight
+        // and settle at LVGL's cache sync, which a present does not perform.
+        korvo1_bsp::board::ppa_lvgl::settle();
         self.panel.present(fb);
+        // A rising count means the pixel clock is outrunning PSRAM: the scan
+        // FIFO runs dry mid-frame (black band) and resumes out of phase.
+        use core::sync::atomic::{AtomicU32, Ordering};
+        static FRAMES: AtomicU32 = AtomicU32::new(0);
+        let n = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+        if n % 600 == 0 {
+            log::info!("frame {n}: scan underruns={}", self.panel.underruns());
+        }
     }
 
     fn wait_presented(&self) {
-        let _ = self.handle().take(None);
+        // Wait for the vblank that retires *this* present, not merely the next
+        // one: the hook fires every frame boundary, so a stale token would let
+        // LVGL start drawing into a buffer still on screen.
+        while self.panel.present_pending() {
+            let _ = self.handle().take(None);
+        }
     }
 }
 
@@ -120,18 +147,147 @@ impl View for Sweep {
     }
 }
 
+/// Run LVGL's benchmark instead of the spinner.
+const BENCHMARK: bool = true;
+
+/// Set by the end callback; the render loop starts the next pass.
+static RERUN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+// LVGL's benchmark demo, compiled by `examples/conf/lv_demo_benchmark_tu.c`.
+unsafe extern "C" {
+    fn lv_demo_benchmark();
+    fn lv_demo_benchmark_set_end_cb(cb: Option<extern "C" fn(*mut c_void)>);
+}
+
+/// LVGL's benchmark result. Field order must match
+/// `lv_demo_benchmark_summary_t`; only the trailing averages are read.
+#[repr(C)]
+struct BenchmarkSummary {
+    scenes: *mut c_void,
+    total_avg_fps: i32,
+    total_avg_cpu: i32,
+    total_avg_render_time: i32,
+    total_avg_flush_time: i32,
+    valid_scene_cnt: i32,
+}
+
+/// Report the benchmark's own summary over the console, so a run can be
+/// compared without reading it off the glass.
+extern "C" fn benchmark_done(summary: *mut c_void) {
+    RERUN.store(true, core::sync::atomic::Ordering::Release);
+    if summary.is_null() {
+        return;
+    }
+    // SAFETY: LVGL passes a `lv_demo_benchmark_summary_t`.
+    let s = unsafe { &*summary.cast::<BenchmarkSummary>() };
+    // The struct carries sums; the demo divides by the scene count to display.
+    let n = s.valid_scene_cnt.max(1);
+    log::info!(
+        "BENCHMARK fps={} cpu={}% render={}ms flush={}ms over {} scenes",
+        s.total_avg_fps / n,
+        s.total_avg_cpu / n,
+        s.total_avg_render_time / n,
+        s.total_avg_flush_time / n,
+        n
+    );
+}
+
 extern "C" fn render(arg: *mut c_void) {
     // SAFETY: `main` passed a leaked `FramePair`.
     let frames = unsafe { *arg.cast::<FramePair>() };
     let ui =
         make_static!(Ui::init(SCREEN_W.into(), SCREEN_H.into(), Buffers::full(frames.a(), frames.b(), FRAME_BYTES),));
-    let view = make_static!(Sweep::default());
-    ui.bind(view, &RenderConfig::default().with_target_fps(LVGL_CEILING_FPS)).expect("view create");
+    if BENCHMARK {
+        // LVGL's own benchmark: large repaints, images and text, which is what
+        // the accelerator has to be judged on. The spinner below repaints
+        // almost nothing and flatters any renderer.
+        // Do not bind an oxivgl view: it would create and load its own screen,
+        // and the benchmark's screen has to be the active one or LVGL renders
+        // a blank screen while the benchmark's timers still report numbers.
+        // The refresh period comes from LV_DEF_REFR_PERIOD in lv_conf.h.
+        // SAFETY: LVGL is initialised and this thread owns it.
+        unsafe {
+            lv_demo_benchmark_set_end_cb(Some(benchmark_done));
+            lv_demo_benchmark();
+        }
+        log::info!("benchmark running");
+    } else {
+        let view = make_static!(Sweep::default());
+        ui.bind(view, &RenderConfig::default().with_target_fps(LVGL_CEILING_FPS)).expect("view create");
+    }
+    // Memory-path probe: how fast can the CPU write the framebuffer? LVGL's
+    // rendering is dominated by exactly this, and ESP-IDF renders the same
+    // scenes twice as fast, so the bus is the first thing to rule out.
+    {
+        const REPS: u32 = 8;
+        let fb = frames.a();
+        // SAFETY: exclusive full-screen RGB565 buffer.
+        let px = unsafe { core::slice::from_raw_parts_mut(fb.as_ptr().cast::<u32>(), FRAME_BYTES / 4) };
+
+        let t0 = Instant::now();
+        for _ in 0..REPS {
+            px.fill(0x0210_0210);
+        }
+        let w_us = t0.elapsed().as_micros().max(1);
+
+        let t1 = Instant::now();
+        let mut acc = 0u32;
+        for _ in 0..REPS {
+            for v in px.iter() {
+                acc = acc.wrapping_add(*v);
+            }
+        }
+        let r_us = t1.elapsed().as_micros().max(1);
+
+        // Read-modify-write: what LVGL actually does when it blends.
+        let t2 = Instant::now();
+        for _ in 0..REPS {
+            for v in px.iter_mut() {
+                *v = v.wrapping_add(1);
+            }
+        }
+        let rmw_us = t2.elapsed().as_micros().max(1);
+
+        let total = FRAME_BYTES as u64 * REPS as u64;
+        log::info!(
+            "PSRAM write {} MB/s | read {} MB/s | rmw {} MB/s (acc {})",
+            total / w_us,
+            total / r_us,
+            total / rmw_us,
+            acc & 1
+        );
+    }
     log::info!("Display ready");
     loop {
         let _ = ui.timer_handler();
         wait_presented();
+        // Another pass: repeated runs show variance and let a change be judged
+        // without reflashing. Restarting inside the end callback is not safe.
+        if RERUN.swap(false, core::sync::atomic::Ordering::AcqRel) {
+            // SAFETY: LVGL is initialised and this thread owns it.
+            unsafe { lv_demo_benchmark() };
+        }
     }
+}
+
+/// Completion interrupt: wake whoever is parked on the engine.
+fn ppa_give(ctx: *mut ()) {
+    if ctx.is_null() {
+        return;
+    }
+    // SAFETY: `main` passed a leaked `SemaphorePtr`.
+    let sem = unsafe { SemaphoreHandle::ref_from_ptr(&*ctx.cast::<SemaphorePtr>()) };
+    sem.try_give_from_isr(None);
+}
+
+/// Park the render thread until the engine reports done.
+fn ppa_park(ctx: *mut (), timeout_us: u32) -> bool {
+    if ctx.is_null() {
+        return false;
+    }
+    // SAFETY: `main` passed a leaked `SemaphorePtr`.
+    let sem = unsafe { SemaphoreHandle::ref_from_ptr(&*ctx.cast::<SemaphorePtr>()) };
+    sem.take(Some(timeout_us))
 }
 
 #[esp_rtos::main]
@@ -155,8 +311,18 @@ async fn main(spawner: Spawner) {
 
     let psram = mem::psram_map(board.psram);
     let frames = FramePair::carve(psram).expect("two 800x480 RGB565 framebuffers");
+
     let panel = RgbPanel::new(board.lcd, frames).expect("RGB panel init");
     set_scan_out(RgbScanOut::leak(panel));
+    // Hand the engine to LVGL's PPA draw unit before `Ui::init` runs `lv_init`,
+    // which is where that unit registers itself and asks for its clients. The
+    // draw unit blocks per operation, so give it a real park: the completion
+    // interrupt gives this semaphore, and the render thread sleeps on it
+    // instead of spinning away the time the engine is working.
+    let queue = &*Box::leak(Box::new(Queue::new(Ppa::new())));
+    let sem = Box::leak(Box::new(SemaphoreHandle::new(SemaphoreKind::Counting { max: 1, initial: 0 }).leak()));
+    queue.engine().set_done_hook(ppa_give, core::ptr::from_mut(sem).cast());
+    ppa_lvgl::install(queue, Some(Park { park: ppa_park, ctx: core::ptr::from_mut(sem).cast() }));
 
     let frames = make_static!(frames);
     esp_rtos::CurrentThreadHandle::get().set_priority(PRIO_APP);

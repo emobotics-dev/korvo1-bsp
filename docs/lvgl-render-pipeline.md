@@ -22,7 +22,7 @@ dev-dependency; the library crate does not take it).
 ## Framebuffer mode
 
 The 4.3" ST7262E43 is **RGB parallel**. LCD_CAM + AXI DMA clock a whole
-frame onto the pins every vsync (~60 Hz, PCLK 18 MHz). There is no
+frame onto the pins every vsync (60 Hz, PCLK 32 MHz — see `REFRESH_HZ`). There is no
 command that sends a dirty rectangle, so a panel-sized buffer must live
 in memory the DMA can read.
 

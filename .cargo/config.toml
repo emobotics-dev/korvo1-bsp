@@ -1,5 +1,10 @@
 [target.riscv32imafc-unknown-none-elf]
-runner = "espflash flash --monitor --chip esp32s31"
+# 80 MHz, not the 40 MHz default: LVGL renders from flash through the cache,
+# so instruction-fetch bandwidth gates it directly. Doubling the clock took
+# the benchmark from 73 ms to 50 ms a frame. QIO would double it again but
+# the ROM cannot load the image in quad mode - the flash chip's QE bit needs
+# a bootloader to set it.
+runner = "espflash flash --monitor --chip esp32s31 --flash-freq 80mhz"
 rustflags = [
   "-C", "link-arg=-Tlinkall.x",
   "-D", "warnings",

@@ -30,11 +30,19 @@ heap = ["dep:esp-alloc", "dep:allocator-api2", "app-desc"]
 # External PSRAM heap support. Implies `heap`.
 psram = ["heap"]
 
+# ESP-IDF PPA client ABI for LVGL's own PPA draw unit. Implies `display`.
+lvgl-ppa = ["display"]
+
 # rgb_scanout example only — never enable in an application (duplicate panic/console).
 ex-lvgl = [
-    "display", "psram", "console-serial", "panic-handler", "app-desc",
+    "display", "psram", "console-serial", "panic-handler", "app-desc", "lvgl-ppa",
     "dep:esp-rtos", "esp-rtos/embassy", "esp-rtos/esp-radio",
     "esp-alloc/internal-heap-stats",
+]
+# ppa_compose example only — PPA + 2D-DMA pipeline, no LVGL.
+ex-ppa = [
+    "display", "psram", "console-serial", "panic-handler", "app-desc",
+    "dep:esp-rtos", "esp-rtos/embassy", "esp-rtos/esp-radio",
 ]
 
 [dependencies]
@@ -70,12 +78,17 @@ esp-rtos             = { version = "0.4.0", features = ["embassy", "esp32s31", "
 esp-radio-rtos-driver = { version = "0.4.0" }
 # Forgejo oxivgl. ScanOut + `rtos-sem`. oxivgl-sys is a path dep inside
 # that git tree — do not resolve it from crates.io or the halves drift.
-oxivgl = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "dace0a823c33b177434a63f8715444c5c017abb3", features = ["log-04", "rtos-sem"] }
+oxivgl = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "97a5d854f91dce0c00e0f8224cb6cc45c3b48922", features = ["log-04", "rtos-sem"] }
 
 [[example]]
 name = "rgb_scanout"
 path = "examples/rgb_scanout.rs"
 required-features = ["ex-lvgl"]
+
+[[example]]
+name = "ppa_compose"
+path = "examples/ppa_compose.rs"
+required-features = ["ex-ppa"]
 
 [profile.dev]
 opt-level = "s"
@@ -86,5 +99,5 @@ debug = 2
 debug-assertions = false
 incremental = false
 lto = "fat"
-opt-level = "s"
+opt-level = 3
 overflow-checks = true
