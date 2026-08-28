@@ -6,16 +6,24 @@ use crate::board::{SCREEN_H, SCREEN_W};
 /// LVGL indev (keypad vs pointer) instead of assuming a particular widget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputCaps {
-    /// Discrete buttons (ADC resistor ladder: PLAY/SET/VOL±).
+    /// Buttons only. Drive an LVGL keypad or encoder indev from the
+    /// [`buttons::ButtonEvent`] stream.
     Keypad { buttons: u8 },
-    /// A touch panel of the given pixel size (GT1151 on SUB3).
+    /// A touch panel of the given pixel size (GT1151 on SUB3). Drive an LVGL
+    /// pointer indev from [`crate::driver::gt1151::read_touch`].
     Pointer { width: u16, height: u16 },
 }
 
-/// The running board's input capability. Korvo-1 + SUB3 is a pointer.
+/// The running board's input capability.
+///
+/// Korvo-1 + SUB3 reports its touch panel: it *also* carries the four-button
+/// ladder in [`buttons`], but a capability descriptor names one input model and
+/// the panel is the one a view cannot be built without. Read the buttons
+/// directly rather than inferring them from here.
 pub const fn input_caps() -> InputCaps {
     InputCaps::Pointer { width: SCREEN_W, height: SCREEN_H }
 }
 
+pub mod buttons;
 pub mod console;
 pub mod shared_i2c;

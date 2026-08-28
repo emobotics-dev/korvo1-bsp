@@ -10,7 +10,7 @@ use esp_hal::{
     timer::{AnyTimer, timg::TimerGroup},
 };
 
-use crate::board::SystemResources;
+use crate::{board::SystemResources, io::buttons::ButtonResources};
 
 /// UART0 via the onboard CP2102N (GPIO58 TX, GPIO59 RX).
 pub struct Uart0Resources {
@@ -54,6 +54,7 @@ pub struct Board {
     pub uart0: Uart0Resources,
     pub lcd: LcdResources,
     pub i2c0: I2c0,
+    pub buttons: ButtonResources,
     pub psram: esp_hal::peripherals::PSRAM<'static>,
     pub system: SystemResources<'static>,
 }
@@ -119,6 +120,7 @@ impl Board {
                 dma: peripherals.DMA_AXI_CH0,
             },
             i2c0,
+            buttons: ButtonResources { adc: peripherals.ADC1, pin: peripherals.GPIO42 },
             psram: peripherals.PSRAM,
             system,
         }
