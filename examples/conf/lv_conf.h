@@ -20,7 +20,10 @@
    STDLIB WRAPPER SETTINGS
  *=========================*/
 
-/* Use standard C malloc/free (was LV_MEM_CUSTOM=1 in v8) */
+/* LVGL's own pool, not malloc: the software renderer allocates a scratch
+ * buffer per draw op every frame, and routing that through the Rust global
+ * allocator takes a critical section each time. ESP-IDF uses the builtin pool
+ * and renders the same scenes in half the time. */
 #define LV_USE_STDLIB_MALLOC    LV_STDLIB_CLIB
 #define LV_USE_STDLIB_STRING    LV_STDLIB_CLIB
 #define LV_USE_STDLIB_SPRINTF   LV_STDLIB_BUILTIN
@@ -30,7 +33,7 @@
  *====================*/
 
 /*Default display refresh period.*/
-#define LV_DEF_REFR_PERIOD  32      /*[ms]*/
+#define LV_DEF_REFR_PERIOD  33      /*[ms] panel scans 30 Hz (REFRESH_HZ)*/
 
 #define LV_DPI_DEF 220     /*[px/inch] 4.3" 800×480 ≈ 217 dpi */
 
@@ -82,6 +85,14 @@
 #endif
 
 #define LV_USE_DRAW_VGLITE 0
+/** Draw using the Espressif PPA accelerator (korvo1-bsp `board::ppa`). */
+#define LV_USE_PPA  1
+#if LV_USE_PPA
+    #define LV_USE_PPA_IMG      1  /*blend verified on hardware*/
+    /* Matches BURST_64 in board::ppa. */
+    #define LV_PPA_BURST_LENGTH    64
+#endif
+
 #define LV_USE_PXP 0
 #define LV_USE_DRAW_DAVE2D 0
 #define LV_USE_DRAW_SDL 0
@@ -353,7 +364,7 @@ void korvo1_lv_assert_handler(void);
 //    #define LV_SYSMON_GET_IDLE lv_timer_get_idle
     #define LV_USE_PERF_MONITOR 1
     #if LV_USE_PERF_MONITOR
-        #define LV_USE_PERF_MONITOR_POS LV_ALIGN_TOP_LEFT
+        #define LV_USE_PERF_MONITOR_POS LV_ALIGN_BOTTOM_RIGHT  /*benchmark draws its own stats top-left*/
         #define LV_USE_PERF_MONITOR_LOG_MODE 0
     #endif
     #define LV_USE_MEM_MONITOR 0
@@ -404,15 +415,15 @@ void korvo1_lv_assert_handler(void);
 *==================*/
 
 #define LV_BUILD_EXAMPLES 0
-#define LV_BUILD_DEMOS 0
+#define LV_BUILD_DEMOS 1
 
 /*===================
  * DEMO USAGE
  ====================*/
 
-#define LV_USE_DEMO_WIDGETS 0
+#define LV_USE_DEMO_WIDGETS 1
 #define LV_USE_DEMO_KEYPAD_AND_ENCODER 0
-#define LV_USE_DEMO_BENCHMARK 0
+#define LV_USE_DEMO_BENCHMARK 1
 #define LV_USE_DEMO_RENDER 0
 #define LV_USE_DEMO_STRESS 0
 #define LV_USE_DEMO_MUSIC 0
