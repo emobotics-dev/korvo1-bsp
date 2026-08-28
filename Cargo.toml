@@ -101,3 +101,23 @@ incremental = false
 lto = "fat"
 opt-level = 3
 overflow-checks = true
+
+# The esp-hal family redirected to the emobotics fork, which is where the
+# ESP32-S31's Wi-Fi support lives: stock esp-hal marks `[device.wifi]`
+# `not_supported` for this chip and so generates no `peripherals::WIFI` at all.
+#
+# `[patch]` only takes effect at a workspace root, so this serves standalone
+# builds and tests of this crate and is ignored when it is consumed — the
+# application picks its own esp-hal. The version requirements above stay stock
+# crates.io so the crate remains publishable.
+[patch.crates-io]
+esp-hal                = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
+esp-alloc              = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
+esp-rtos               = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
+esp-rom-sys            = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
+esp-sync               = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
+esp-bootloader-esp-idf = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
+esp-metadata-generated = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
+esp-riscv-rt           = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
+esp-radio-rtos-driver  = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
+esp32s31               = { git = "https://github.com/emobotics-dev/esp-pacs.git", branch = "feature/esp32s31-radio-interrupts" }
