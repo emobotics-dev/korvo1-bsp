@@ -11,8 +11,7 @@ pub mod ppa_lvgl;
 
 use esp_hal::{
     peripherals::{
-        CPU_CTRL, ECC, FROM_CPU_INTR0, FROM_CPU_INTR1, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR,
-        Peripherals, WIFI,
+        CPU_CTRL, ECC, FROM_CPU_INTR0, FROM_CPU_INTR1, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR, Peripherals, WIFI,
     },
     timer::AnyTimer,
 };
@@ -26,6 +25,70 @@ pub const SCREEN_H: u16 = 480;
 /// Initialise esp-hal at max CPU clock. Heap setup stays with the app.
 pub fn init() -> Peripherals {
     esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()))
+}
+
+/// How the instruction cache fetches from flash.
+///
+/// Worth reporting at boot because it is *not* a property of the application
+/// image: the ROM loads the second-stage bootloader in the mode written in that
+/// bootloader's header, and the bootloader may then raise the flash to quad for
+/// the app. So the mode the app actually runs at is decided by which bootloader
+/// was flashed, and cannot be read off the build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlashFetch {
+    /// Four data lines for both the address and the data phase.
+    Qio,
+    /// Four data lines for data only; the address goes out on one.
+    Qout,
+    /// Two data lines for both phases.
+    Dio,
+    /// Two data lines for data only.
+    Dout,
+    /// One line throughout.
+    Single,
+}
+
+impl FlashFetch {
+    /// The name esptool and ESP-IDF use for this mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Qio => "qio",
+            Self::Qout => "qout",
+            Self::Dio => "dio",
+            Self::Dout => "dout",
+            Self::Single => "slow",
+        }
+    }
+}
+
+/// Read back the mode the cache is fetching instructions and constants in.
+///
+/// Matters more than it looks: only ~88 KB of this firmware lives in IRAM, so
+/// the great majority of `.text` and *all* of `.rodata` - fonts and image
+/// assets included - is fetched over this bus on demand. Measured on this
+/// board with `lv_demo_benchmark`, the same binary runs 16 fps / 48 ms a frame
+/// in DIO against 19 fps / 38 ms in QIO.
+#[must_use]
+pub fn flash_fetch_mode() -> FlashFetch {
+    // SPI0 is the controller the cache fetches through, and `ctrl` holds the
+    // read-mode bits esptool names. Not `cache_fctrl`, which carries the
+    // cache's own dual/quad phase bits and reads zero here.
+    //
+    // SAFETY: a read of one configuration register, owned by the cache and
+    // never written here.
+    let ctrl = unsafe { &*esp32s31::SPI0::PTR }.ctrl().read();
+    if ctrl.fread_qio().bit_is_set() {
+        FlashFetch::Qio
+    } else if ctrl.fread_quad().bit_is_set() {
+        FlashFetch::Qout
+    } else if ctrl.fread_dio().bit_is_set() {
+        FlashFetch::Dio
+    } else if ctrl.fread_dual().bit_is_set() {
+        FlashFetch::Dout
+    } else {
+        FlashFetch::Single
+    }
 }
 
 /// Chip-level system resources: executor timers, software interrupts, the
