@@ -25,7 +25,7 @@ use core::{
 };
 
 use embassy_executor::Spawner;
-use esp_hal::time::Instant;
+use esp_hal::{delay::Delay, time::Instant};
 use esp_radio_rtos_driver::semaphore::{SemaphoreHandle, SemaphoreKind, SemaphorePtr};
 use korvo1_bsp::{
     board::{
@@ -58,6 +58,14 @@ korvo1_bsp::app_desc!();
 const PRIO_APP: usize = 3;
 const PRIO_RENDER: u32 = 1;
 const RENDER_STACK: usize = 20 * 1024;
+/// How often the render thread reports its duty cycle. Cheap - two clock
+/// reads a frame - and it is the number that answers "is the board busy".
+const DUTY_REPORT_MS: u64 = 5000;
+
+/// Longest the render thread sleeps when nothing is changing. Caps the
+/// latency between an input arriving and the screen reacting.
+const MAX_IDLE_MS: u32 = 30;
+
 /// How often the on-screen readouts are refreshed. Ten a second is past what
 /// anyone reads off a label, and well under the panel's frame rate.
 const UPDATE_PERIOD: esp_hal::time::Duration = esp_hal::time::Duration::from_millis(100);
@@ -94,6 +102,9 @@ const NO_BUTTON: u32 = u32::MAX;
 /// a held button.
 const LED_DIM: u8 = 40;
 const LED_LIT: u8 = 255;
+
+/// The scan-out, so the render loop can tell a queued frame from an idle one.
+static SCAN: core::sync::atomic::AtomicPtr<RgbScanOut> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
 
 /// Live ladder conversion and the level it decodes to, for the on-screen
 /// indicators: `raw` is what the converter returned, `held` is `id + 1` or 0.
@@ -175,7 +186,7 @@ async fn button_task(mut buttons: Buttons) {
     // ceiling rather than comfortably under it, which is what would make naive
     // midpoint thresholds decode idle as a stuck SET.
     loop {
-        let (event, wait) = buttons.poll();
+        let (event, wait) = buttons.poll().await;
         ADC_RAW.store(u32::from(buttons.sample_raw()), Ordering::Relaxed);
         ADC_HELD.store(buttons.level().map_or(0, |id| id as u32 + 1), Ordering::Relaxed);
         {
@@ -394,6 +405,11 @@ impl RgbScanOut {
         this
     }
 
+    /// Whether a presented frame is still on its way to the panel.
+    fn panel_pending(&self) -> bool {
+        self.panel.present_pending()
+    }
+
     fn handle(&self) -> &SemaphoreHandle {
         // SAFETY: `sem` came from `SemaphoreHandle::leak`.
         unsafe { SemaphoreHandle::ref_from_ptr(&self.sem) }
@@ -482,6 +498,10 @@ extern "C" fn render(arg: *mut c_void) {
     // than a reader can see, since each write invalidates its widget and
     // repaints it.
     let mut next_update = Instant::now();
+    // SAFETY: `main` stored the leaked scan-out before starting this thread.
+    let scan = unsafe { &*SCAN.load(Ordering::Acquire) };
+    let (mut work_us, mut idle_us) = (0u64, 0u64);
+    let mut window = Instant::now();
     loop {
         if Instant::now() >= next_update {
             next_update += UPDATE_PERIOD;
@@ -489,8 +509,33 @@ extern "C" fn render(arg: *mut c_void) {
                 log::warn!("view update failed: {e:?}");
             }
         }
-        let _ = ui.timer_handler();
-        wait_presented();
+        // LVGL says how long until it next has work; that is the only thing
+        // that paces this loop when the screen is still.
+        let t0 = Instant::now();
+        let idle_ms = ui.timer_handler();
+        work_us += t0.elapsed().as_micros();
+        let t1 = Instant::now();
+        if scan.panel_pending() {
+            // A frame is on its way to the panel: the vblank that retires it is
+            // the wait, and it also paces us to the scan rate.
+            wait_presented();
+        } else {
+            // Nothing was drawn, so `wait_presented` would return at once and
+            // this loop would spin at full speed on a screen that is not
+            // changing. Sleep until LVGL asks for attention instead.
+            Delay::new().delay_millis(idle_ms.clamp(1, MAX_IDLE_MS));
+        }
+        idle_us += t1.elapsed().as_micros();
+        // Duty cycle of this thread: how much of the wall clock it spends in
+        // LVGL rather than waiting. The render thread is the only heavy one,
+        // so this is the figure that matters for "is the board busy".
+        if window.elapsed().as_millis() >= DUTY_REPORT_MS {
+            let total = (work_us + idle_us).max(1);
+            log::info!("RENDER duty {}% (work {work_us} us, wait {idle_us} us)", work_us * 100 / total);
+            work_us = 0;
+            idle_us = 0;
+            window = Instant::now();
+        }
     }
 }
 
@@ -520,7 +565,9 @@ async fn main(spawner: Spawner) {
     let psram = mem::psram_map(board.psram);
     let frames = FramePair::carve(psram).expect("two 800x480 RGB565 framebuffers");
     let panel = RgbPanel::new(board.lcd, frames).expect("RGB panel init");
-    set_scan_out(RgbScanOut::leak(panel));
+    let scan = RgbScanOut::leak(panel);
+    SCAN.store(core::ptr::from_ref(scan).cast_mut(), Ordering::Release);
+    set_scan_out(scan);
 
     let queue = &*Box::leak(Box::new(Queue::new(Ppa::new())));
     let sem = Box::leak(Box::new(SemaphoreHandle::new(SemaphoreKind::Counting { max: 1, initial: 0 }).leak()));
