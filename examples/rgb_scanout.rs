@@ -71,6 +71,11 @@ impl RgbScanOut {
         this
     }
 
+    /// Whether a presented frame is still on its way to the panel.
+    fn panel_pending(&self) -> bool {
+        self.panel.present_pending()
+    }
+
     fn handle(&self) -> &SemaphoreHandle {
         // SAFETY: `sem` came from `SemaphoreHandle::leak`.
         unsafe { SemaphoreHandle::ref_from_ptr(&self.sem) }
@@ -149,6 +154,13 @@ impl View for Sweep {
 
 /// Run LVGL's benchmark instead of the spinner.
 const BENCHMARK: bool = true;
+
+/// The scan-out, so the render loop can tell a queued frame from an idle one.
+static SCAN: core::sync::atomic::AtomicPtr<RgbScanOut> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Longest the render thread sleeps when nothing is changing. Caps how late
+/// the screen can react to something that does change.
+const MAX_IDLE_MS: u32 = 30;
 
 /// Set by the end callback; the render loop starts the next pass.
 static RERUN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -258,9 +270,19 @@ extern "C" fn render(arg: *mut c_void) {
         );
     }
     log::info!("Display ready");
+    // SAFETY: `main` stored the leaked scan-out before starting this thread.
+    let scan = unsafe { &*SCAN.load(core::sync::atomic::Ordering::Acquire) };
     loop {
-        let _ = ui.timer_handler();
-        wait_presented();
+        // LVGL returns how long until it next has work. While the benchmark
+        // runs there is always a frame in flight and the vblank paces this
+        // loop, which is why the discarded delay never showed - but on a still
+        // screen `wait_presented` returns at once and this would spin a core.
+        let idle_ms = ui.timer_handler();
+        if scan.panel_pending() {
+            wait_presented();
+        } else {
+            esp_hal::delay::Delay::new().delay_millis(idle_ms.clamp(1, MAX_IDLE_MS));
+        }
         // Another pass: repeated runs show variance and let a change be judged
         // without reflashing. Restarting inside the end callback is not safe.
         if RERUN.swap(false, core::sync::atomic::Ordering::AcqRel) {
@@ -317,7 +339,9 @@ async fn main(spawner: Spawner) {
     let frames = FramePair::carve(psram).expect("two 800x480 RGB565 framebuffers");
 
     let panel = RgbPanel::new(board.lcd, frames).expect("RGB panel init");
-    set_scan_out(RgbScanOut::leak(panel));
+    let scan = RgbScanOut::leak(panel);
+    SCAN.store(core::ptr::from_ref(scan).cast_mut(), core::sync::atomic::Ordering::Release);
+    set_scan_out(scan);
     // Hand the engine to LVGL's PPA draw unit before `Ui::init` runs `lv_init`,
     // which is where that unit registers itself and asks for its clients. The
     // draw unit blocks per operation, so give it a real park: the completion
