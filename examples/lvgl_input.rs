@@ -25,6 +25,7 @@ use core::{
 };
 
 use embassy_executor::Spawner;
+use esp_hal::{delay::Delay, time::Instant};
 use esp_radio_rtos_driver::semaphore::{SemaphoreHandle, SemaphoreKind, SemaphorePtr};
 use korvo1_bsp::{
     board::{
@@ -35,7 +36,7 @@ use korvo1_bsp::{
     },
     driver::gt1151,
     io::{
-        buttons::{ButtonAction, ButtonEvent, ButtonId, ButtonTiming, Buttons, Calibration},
+        buttons::{ButtonAction, ButtonEvent, ButtonId, ButtonTiming, Buttons},
         console::{self, Config, SerialResources},
         shared_i2c::SharedI2cBus,
     },
@@ -46,8 +47,9 @@ use oxivgl::{
     group::Group,
     indev::{EncoderIndev, EncoderState, PointerIndev, PointerState},
     scanout::{ScanOut, set_scan_out, wait_presented},
+    style::color_make,
     view::{RenderConfig, Ui, View},
-    widgets::{Align, Button, Label, Obj, Slider, WidgetError},
+    widgets::{Align, Button, Label, Led, Obj, Slider, WidgetError},
 };
 use static_cell::make_static;
 
@@ -56,6 +58,18 @@ korvo1_bsp::app_desc!();
 const PRIO_APP: usize = 3;
 const PRIO_RENDER: u32 = 1;
 const RENDER_STACK: usize = 20 * 1024;
+/// How often the render thread reports its duty cycle. Cheap - two clock
+/// reads a frame - and it is the number that answers "is the board busy".
+const DUTY_REPORT_MS: u64 = 5000;
+
+/// Longest the render thread sleeps when nothing is changing. Caps the
+/// latency between an input arriving and the screen reacting.
+const MAX_IDLE_MS: u32 = 30;
+
+/// How often the on-screen readouts are refreshed. Ten a second is past what
+/// anyone reads off a label, and well under the panel's frame rate.
+const UPDATE_PERIOD: esp_hal::time::Duration = esp_hal::time::Duration::from_millis(100);
+
 /// LVGL refr period (`1000/fps`) must stay under one scan (~28 ms at 18 MHz).
 const LVGL_CEILING_FPS: u32 = 60;
 
@@ -83,6 +97,21 @@ const NO_TOUCH: u32 = u32::MAX;
 /// Last button event for the on-screen readout, as `(id << 8) | kind`.
 static LAST_BUTTON: AtomicU32 = AtomicU32::new(NO_BUTTON);
 const NO_BUTTON: u32 = u32::MAX;
+
+/// Indicator brightness: dim enough to read as "present but off", and full for
+/// a held button.
+const LED_DIM: u8 = 40;
+const LED_LIT: u8 = 255;
+
+/// The scan-out, so the render loop can tell a queued frame from an idle one.
+static SCAN: core::sync::atomic::AtomicPtr<RgbScanOut> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Live ladder conversion and the level it decodes to, for the on-screen
+/// indicators: `raw` is what the converter returned, `held` is `id + 1` or 0.
+/// On screen rather than only on the console, so the ladder can be judged at
+/// the board with nothing attached.
+static ADC_RAW: AtomicU32 = AtomicU32::new(0);
+static ADC_HELD: AtomicU32 = AtomicU32::new(0);
 
 /// Poll the GT1151 and publish the latest touch.
 ///
@@ -156,30 +185,31 @@ async fn button_task(mut buttons: Buttons) {
     // if idle has reached it, 3.3 V is off-scale and SET sits just below the
     // ceiling rather than comfortably under it, which is what would make naive
     // midpoint thresholds decode idle as a stuck SET.
-    let idle = buttons.read_raw();
-    let cal = Calibration::DEFAULT;
-    log::info!(
-        "BUTTON idle raw={idle} mv={} (zero {} full {} => {} mV full scale){}",
-        cal.to_mv(idle),
-        cal.zero,
-        cal.full,
-        cal.full_mv,
-        if idle >= cal.full { " SATURATED" } else { "" },
-    );
     loop {
-        let event = buttons.next_event().await;
-        // The raw code is the measurement the ladder cannot derive: the nominal
-        // voltages follow exactly from the resistors, so one code per button
-        // pins the converter's scale. `mv` is what the *current* calibration
-        // makes of it — if the four disagree with the nominal column, that
-        // calibration is what is wrong, not the board.
-        let raw = buttons.level_raw();
-        log::info!(
-            "BUTTON {:?} {:?} raw={raw} mv={} (nominal SET 1870 MODE 1340 VOL- 820 VOL+ 380)",
-            event.id,
-            event.action,
-            Calibration::DEFAULT.to_mv(raw),
-        );
+        let (event, wait) = buttons.poll().await;
+        ADC_RAW.store(u32::from(buttons.sample_raw()), Ordering::Relaxed);
+        ADC_HELD.store(buttons.level().map_or(0, |id| id as u32 + 1), Ordering::Relaxed);
+        {
+            // Log on change, not on a timer: a press is a few hundred
+            // milliseconds and a periodic sample can miss it entirely, which
+            // makes "nothing happened" indistinguishable from "not sampled".
+            use core::sync::atomic::AtomicU32 as A;
+            static LAST: A = A::new(u32::MAX);
+            let raw = u32::from(buttons.sample_raw());
+            let prev = LAST.load(Ordering::Relaxed);
+            if prev == u32::MAX || raw.abs_diff(prev) > 40 {
+                LAST.store(raw, Ordering::Relaxed);
+                log::debug!("BUTTON raw {prev} -> {raw} held={:?}", buttons.level());
+            }
+        }
+        let Some(event) = event else {
+            embassy_time::Timer::after(embassy_time::Duration::from_millis(wait)).await;
+            continue;
+        };
+        // The raw code behind the press, so a mislabelled button is obvious:
+        // the levels are measured, not derived, and a board that reads
+        // differently shows up here rather than as a silently wrong id.
+        log::info!("BUTTON {:?} {:?} raw={}", event.id, event.action, buttons.level_raw());
         let kind = match event.action {
             ButtonAction::Short(n) => u32::try_from(n).unwrap_or(u32::MAX),
             ButtonAction::Long => 0,
@@ -198,10 +228,26 @@ struct InputDemo {
     group: Option<Group>,
     touch_label: Option<Label<'static>>,
     button_label: Option<Label<'static>>,
+    adc_label: Option<Label<'static>>,
+    leds: Option<[Led<'static>; 4]>,
+    /// Last values written to the widgets. LVGL invalidates on every write, so
+    /// rewriting an unchanged label repaints its area for nothing - across
+    /// three labels and four indicators that is a continuous redraw of the
+    /// bottom of the screen, and it costs real frame time.
+    shown: Shown,
     _slider: Option<Slider<'static>>,
     _buttons: Option<(Button<'static>, Button<'static>)>,
     _pointer: Option<PointerIndev>,
     _encoder: Option<EncoderIndev>,
+}
+
+/// What the indicators currently show, so an unchanged value is not rewritten.
+#[derive(Default)]
+struct Shown {
+    touch: Option<u32>,
+    button: Option<u32>,
+    adc: Option<u32>,
+    held: Option<u32>,
 }
 
 impl View for InputDemo {
@@ -222,6 +268,27 @@ impl View for InputDemo {
         let right_text = Label::new(&right)?;
         right_text.text("two").align(Align::Center, 0, 0);
 
+        // One indicator per front-panel button, in the order they sit on the
+        // board, plus the raw ladder reading. Visible at the board, so the
+        // buttons can be judged without a console attached.
+        let mut leds: [Option<Led<'static>>; 4] = [None, None, None, None];
+        for (i, name) in ["SET", "MODE", "VOL-", "VOL+"].iter().enumerate() {
+            let x = -240 + (i as i32) * 160;
+            let led = Led::new(container)?;
+            led.size(24, 24).align(Align::BottomMid, x, -84);
+            // An unlit LVGL LED is a dark disc on a dark screen, which reads as
+            // "nothing there" rather than "off". Give it a colour and a dim
+            // floor so the indicator is legible either way.
+            led.set_color(color_make(0x00, 0xff, 0x40));
+            led.set_brightness(LED_DIM);
+            let caption = Label::new(container)?;
+            caption.text(name).align(Align::BottomMid, x, -60);
+            leds[i] = Some(led);
+        }
+
+        let adc_label = Label::new(container)?;
+        adc_label.text("adc: -").align(Align::BottomMid, 0, -110);
+
         let touch_label = Label::new(container)?;
         touch_label.text("touch: -").align(Align::BottomMid, 0, -44);
         let button_label = Label::new(container)?;
@@ -239,6 +306,8 @@ impl View for InputDemo {
         self._encoder = Some(encoder);
 
         self.group = Some(group);
+        self.adc_label = Some(adc_label);
+        self.leds = Some(leds.map(|l| l.expect("led built")));
         self.touch_label = Some(touch_label);
         self.button_label = Some(button_label);
         self._slider = Some(slider);
@@ -248,8 +317,12 @@ impl View for InputDemo {
 
     fn update(&mut self) -> Result<oxivgl::view::NavAction, WidgetError> {
         let mut text = heapless::String::<48>::new();
-        if let Some(label) = &self.touch_label {
-            match TOUCH_XY.load(Ordering::Relaxed) {
+        let touch_xy = TOUCH_XY.load(Ordering::Relaxed);
+        if let Some(label) = &self.touch_label
+            && self.shown.touch != Some(touch_xy)
+        {
+            self.shown.touch = Some(touch_xy);
+            match touch_xy {
                 NO_TOUCH => {
                     let _ = write!(text, "touch: -");
                 }
@@ -259,9 +332,31 @@ impl View for InputDemo {
             }
             label.text(text.as_str());
         }
-        if let Some(label) = &self.button_label {
+        let adc_raw = ADC_RAW.load(Ordering::Relaxed);
+        if let Some(label) = &self.adc_label
+            && self.shown.adc != Some(adc_raw)
+        {
+            self.shown.adc = Some(adc_raw);
+            let mut text = heapless::String::<32>::new();
+            let _ = write!(text, "adc: {adc_raw}");
+            label.text(text.as_str());
+        }
+        let held = ADC_HELD.load(Ordering::Relaxed);
+        if let Some(leds) = &self.leds
+            && self.shown.held != Some(held)
+        {
+            self.shown.held = Some(held);
+            for (i, led) in leds.iter().enumerate() {
+                led.set_brightness(if held == i as u32 + 1 { LED_LIT } else { LED_DIM });
+            }
+        }
+        let last_button = LAST_BUTTON.load(Ordering::Relaxed);
+        if let Some(label) = &self.button_label
+            && self.shown.button != Some(last_button)
+        {
+            self.shown.button = Some(last_button);
             let mut text = heapless::String::<48>::new();
-            match LAST_BUTTON.load(Ordering::Relaxed) {
+            match last_button {
                 NO_BUTTON => {
                     let _ = write!(text, "button: -");
                 }
@@ -308,6 +403,11 @@ impl RgbScanOut {
         let this = Box::leak(Box::new(Self { panel, sem: sem.leak() }));
         this.panel.set_vblank_hook(vblank_give, core::ptr::from_ref(this).cast_mut().cast());
         this
+    }
+
+    /// Whether a presented frame is still on its way to the panel.
+    fn panel_pending(&self) -> bool {
+        self.panel.present_pending()
     }
 
     fn handle(&self) -> &SemaphoreHandle {
@@ -391,9 +491,51 @@ extern "C" fn render(arg: *mut c_void) {
     // single-threaded and an indev may only be registered where it is read.
     ui.bind(view, &RenderConfig::default().with_target_fps(LVGL_CEILING_FPS)).expect("view create");
     log::info!("input demo ready");
+    // `bind` only builds the widgets; it is `Ui::run` that would drive
+    // `View::update`, and on a timer rather than every frame. This loop
+    // replaces `run`, so it has to do both: call the view at all - without it
+    // every readout is built once and then frozen - and not call it faster
+    // than a reader can see, since each write invalidates its widget and
+    // repaints it.
+    let mut next_update = Instant::now();
+    // SAFETY: `main` stored the leaked scan-out before starting this thread.
+    let scan = unsafe { &*SCAN.load(Ordering::Acquire) };
+    let (mut work_us, mut idle_us) = (0u64, 0u64);
+    let mut window = Instant::now();
     loop {
-        let _ = ui.timer_handler();
-        wait_presented();
+        if Instant::now() >= next_update {
+            next_update += UPDATE_PERIOD;
+            if let Err(e) = view.update() {
+                log::warn!("view update failed: {e:?}");
+            }
+        }
+        // LVGL says how long until it next has work; that is the only thing
+        // that paces this loop when the screen is still.
+        let t0 = Instant::now();
+        let idle_ms = ui.timer_handler();
+        work_us += t0.elapsed().as_micros();
+        let t1 = Instant::now();
+        if scan.panel_pending() {
+            // A frame is on its way to the panel: the vblank that retires it is
+            // the wait, and it also paces us to the scan rate.
+            wait_presented();
+        } else {
+            // Nothing was drawn, so `wait_presented` would return at once and
+            // this loop would spin at full speed on a screen that is not
+            // changing. Sleep until LVGL asks for attention instead.
+            Delay::new().delay_millis(idle_ms.clamp(1, MAX_IDLE_MS));
+        }
+        idle_us += t1.elapsed().as_micros();
+        // Duty cycle of this thread: how much of the wall clock it spends in
+        // LVGL rather than waiting. The render thread is the only heavy one,
+        // so this is the figure that matters for "is the board busy".
+        if window.elapsed().as_millis() >= DUTY_REPORT_MS {
+            let total = (work_us + idle_us).max(1);
+            log::info!("RENDER duty {}% (work {work_us} us, wait {idle_us} us)", work_us * 100 / total);
+            work_us = 0;
+            idle_us = 0;
+            window = Instant::now();
+        }
     }
 }
 
@@ -423,7 +565,9 @@ async fn main(spawner: Spawner) {
     let psram = mem::psram_map(board.psram);
     let frames = FramePair::carve(psram).expect("two 800x480 RGB565 framebuffers");
     let panel = RgbPanel::new(board.lcd, frames).expect("RGB panel init");
-    set_scan_out(RgbScanOut::leak(panel));
+    let scan = RgbScanOut::leak(panel);
+    SCAN.store(core::ptr::from_ref(scan).cast_mut(), Ordering::Release);
+    set_scan_out(scan);
 
     let queue = &*Box::leak(Box::new(Queue::new(Ppa::new())));
     let sem = Box::leak(Box::new(SemaphoreHandle::new(SemaphoreKind::Counting { max: 1, initial: 0 }).leak()));

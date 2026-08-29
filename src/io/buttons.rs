@@ -6,7 +6,7 @@
 //! never app meaning.
 
 use esp_hal::{
-    Blocking,
+    Async,
     analog::adc::{Adc, AdcConfig, AdcPin, Attenuation},
     peripherals::{ADC1, GPIO42},
 };
@@ -90,118 +90,82 @@ impl Default for ButtonTiming {
     }
 }
 
-/// Raw-code ↔ millivolt mapping for the ladder.
+/// The ladder levels, in raw conversion counts, measured on the board.
 ///
-/// The ESP32-S31 SAR is differential and has a single, fixed attenuation
-/// (esp-hal: "the attenuation given per pin has no effect"), so a conversion
-/// cannot be derived from an attenuation setting the way it can on earlier
-/// chips. Neither the datasheet nor ESP-IDF states the full-scale voltage, so
-/// it is a calibration input here rather than a constant pretending to be a
-/// fact — measure it with the `buttons` example and pass the result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Calibration {
-    /// Raw code an input tied to ground produces.
-    pub zero: u16,
-    /// Raw code produced at [`full_mv`](Self::full_mv).
-    pub full: u16,
-    /// The voltage [`full`](Self::full) corresponds to, in millivolts.
-    pub full_mv: u16,
-}
-
-impl Calibration {
-    /// esp-hal's documented endpoints for the S31 SAR, with the full-scale
-    /// voltage taken from the Korvo-1 schematic's "ADC:0~2V" note.
-    ///
-    /// The endpoints are exact; `full_mv` is the note's figure and is the one
-    /// number worth re-measuring per board.
-    pub const DEFAULT: Self = Self { zero: 2198, full: 4393, full_mv: 2000 };
-
-    /// Convert a raw conversion to millivolts, saturating at both ends.
-    #[must_use]
-    pub const fn to_mv(self, raw: u16) -> u16 {
-        if raw <= self.zero {
-            return 0;
-        }
-        let span = self.full.saturating_sub(self.zero);
-        if span == 0 {
-            return 0;
-        }
-        let above = (raw - self.zero) as u32;
-        // Cap the numerator first, so the quotient cannot exceed `full_mv`
-        // and the conversion below is exact. An over-range sample must read as
-        // a high voltage (released), never wrap to a low one (a phantom press).
-        let above = if above > span as u32 { span as u32 } else { above };
-        // Bounded by `full_mv`, itself a `u16`, so this cannot truncate;
-        // `try_from` is not const-stable yet.
-        #[allow(clippy::cast_possible_truncation)]
-        let mv = (above * self.full_mv as u32 / span as u32) as u16;
-        mv
-    }
-}
-
-impl Default for Calibration {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// The four switches and the voltage each produces, from the V1.1 schematic:
-/// a 10 kOhm pull-up to 3V3 that each switch shunts to ground through its own
-/// resistor, so `V = 3300 * R / (R + 10000)`.
+/// Deliberately *not* derived from the divider voltages. The schematic gives
+/// those exactly (idle 3.3 V, SET 1.87, MODE 1.34, VOL- 0.82, VOL+ 0.38), but
+/// the converter does not report them the way a single-ended reading would:
+/// pressing a switch pulls the node *down* and drives the count *up*, roughly
+/// 700 counts a volt, with ground reading ~2198 rather than 0. So the codes
+/// here are what the hardware actually produces, and the volt column is only a
+/// cross-reference.
+///
+/// Ordered by increasing count, which is decreasing voltage.
 const LEVELS: [(ButtonId, u16); 4] = [
-    (ButtonId::VolUp, 380),   // 1.3 kOhm
-    (ButtonId::VolDown, 820), // 3.3 kOhm
-    (ButtonId::Mode, 1340),   // 6.8 kOhm
-    (ButtonId::Set, 1870),    // 13 kOhm
+    (ButtonId::Set, 3296),     // 1.87 V
+    (ButtonId::Mode, 3680),    // 1.34 V
+    (ButtonId::VolDown, 4209), // 0.82 V
+    (ButtonId::VolUp, 4393),   // 0.38 V, at the converter's ceiling
 ];
 
-/// Above this, no switch is closed and the node sits at the 3V3 rail.
-///
-/// Deliberately just above `SET`, not half-way to 3300 mV: if the converter's
-/// full scale really is the schematic's 2 V, the idle rail *saturates* and an
-/// idle sample reads ~2000 mV, so a half-way threshold would never be crossed
-/// and idle would decode as a stuck `SET`.
-const RELEASED_MV: u16 = 1950;
+/// Idle, with no switch closed: the node sits at the 3V3 rail.
+const IDLE_RAW: u16 = 2345;
 
-/// How far a sample may sit from a switch's nominal voltage and still count as
-/// that switch. Under half the smallest gap between neighbouring levels
-/// (440 mV, VOL+ to VOL-), so the windows cannot overlap.
-const TOLERANCE_MV: u16 = 200;
+/// Below this, no switch is closed. Half way between idle and the nearest
+/// level, so neither noise on the rail nor a slow release can cross it.
+const RELEASED_BELOW: u16 = (IDLE_RAW + LEVELS[0].1) / 2;
+
+/// A conversion below this did not happen: the SAR reports ground as ~2198, so
+/// anything under it is not a measurement of the pad at all. Every other
+/// conversion comes back this way, and feeding those to the decoder would look
+/// exactly like a button being released and pressed again at the sample rate.
+const CONVERSION_FLOOR: u16 = 2198;
+
+/// How far a sample may sit from a level and still count as that switch.
+/// Under half the smallest gap between neighbours (184 counts, VOL- to VOL+),
+/// so the windows cannot overlap.
+const TOLERANCE: u16 = 90;
 
 /// Decodes one ladder sample into the switch that produced it.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Ladder {
-    cal: Calibration,
-}
+pub struct Ladder;
 
 impl Ladder {
     #[must_use]
-    pub const fn new(cal: Calibration) -> Self {
-        Self { cal }
+    pub const fn new() -> Self {
+        Self
     }
 
-    /// Which switch a raw conversion represents, or `None` for released.
+    /// Which switch a raw conversion represents.
+    ///
+    /// `None` means released; `Err` means the conversion was invalid and the
+    /// caller should keep whatever it had rather than treat it as a release.
     ///
     /// Nearest matching level rather than a chain of ranges: a systematic scale
     /// error shifts every level together, which nearest-match tolerates and
-    /// fixed windows do not. A sample near no level at all is rejected, so a
-    /// half-pressed switch reads as released instead of as its neighbour.
+    /// fixed windows do not.
     #[must_use]
-    pub fn classify(&self, raw: u16) -> Option<ButtonId> {
-        let mv = self.cal.to_mv(raw);
-        if mv >= RELEASED_MV {
-            return None;
+    pub fn classify(&self, raw: u16) -> Result<Option<ButtonId>, InvalidSample> {
+        if raw < CONVERSION_FLOOR {
+            return Err(InvalidSample);
+        }
+        if raw < RELEASED_BELOW {
+            return Ok(None);
         }
         let mut best: Option<(ButtonId, u16)> = None;
-        for (id, nominal) in LEVELS {
-            let dist = mv.abs_diff(nominal);
-            if dist <= TOLERANCE_MV && best.is_none_or(|(_, b)| dist < b) {
+        for (id, level) in LEVELS {
+            let dist = raw.abs_diff(level);
+            if dist <= TOLERANCE && best.is_none_or(|(_, b)| dist < b) {
                 best = Some((id, dist));
             }
         }
-        best.map(|(id, _)| id)
+        Ok(best.map(|(id, _)| id))
     }
 }
+
+/// A conversion that did not produce a reading; see [`CONVERSION_FLOOR`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidSample;
 
 /// Debounce / multi-tap / long-press decoder over a stream of level samples.
 ///
@@ -377,70 +341,111 @@ impl ButtonResources {
         // effect; the signature requires one.
         let pin = config.enable_pin(self.pin, Attenuation::_11dB);
         Buttons {
-            adc: Adc::new(self.adc, config),
+            // Async, so a conversion is awaited on its completion interrupt.
+            // The blocking read spins on the done flag, and this driver is
+            // polled from a task - a spin there stalls every other task on the
+            // executor for the duration of the conversion.
+            adc: Adc::new(self.adc, config).into_async(),
             pin,
-            ladder: Ladder::new(Calibration::DEFAULT),
+            ladder: Ladder::new(),
             decoder: Decoder::new(timing),
             debounce: Debounce::new(),
             level_raw: 0,
+            sample_raw: 0,
         }
     }
 }
 
 /// The four front-panel buttons, decoded from the ADC ladder.
 pub struct Buttons {
-    adc: Adc<'static, ADC1<'static>, Blocking>,
+    adc: Adc<'static, ADC1<'static>, Async>,
     pin: AdcPin<GPIO42<'static>, ADC1<'static>>,
     ladder: Ladder,
     decoder: Decoder,
     debounce: Debounce,
     level_raw: u16,
+    sample_raw: u16,
 }
 
 impl Buttons {
+    /// Take one sample and advance the decoder, without waiting.
+    ///
+    /// Returns the event this sample completed, if any, and how long the caller
+    /// should wait before sampling again. Exposed separately from
+    /// [`next_event`](Self::next_event) so a caller can observe the raw ladder
+    /// between events - during bring-up that is the only way to see what the
+    /// converter is actually doing.
+    pub async fn poll(&mut self) -> (Option<ButtonEvent>, u64) {
+        // Two conversions, and the second is the one that counts. The
+        // converter returns the *previous* conversion's data, so a single read
+        // reports the pad as it was one sample ago: while a button is held the
+        // value alternates between the level and the idle rail, which decodes
+        // as a burst of taps rather than one press.
+        let _ = self.adc.read_oneshot(&mut self.pin).await;
+        let raw = self.adc.read_oneshot(&mut self.pin).await;
+        // An invalid conversion is not a release: keep the level and try again
+        // on the next sample, or a held button would decode as a burst of taps.
+        let Ok(sample) = self.ladder.classify(raw) else {
+            return (None, 1);
+        };
+        self.sample_raw = raw;
+        let before = self.debounce.level();
+        let level = self.debounce.update(sample);
+        if level.is_some() && level != before {
+            self.level_raw = raw;
+        }
+        let now = embassy_time::Instant::now().as_millis();
+        let event = self.decoder.sample(level, now);
+        let wait = self.decoder.next_deadline_ms(now).map_or(POLL_MS, |d| d.min(POLL_MS));
+        (event, wait.max(1))
+    }
+
+    /// The most recent raw conversion, whatever it decoded to.
+    #[must_use]
+    pub fn sample_raw(&self) -> u16 {
+        self.sample_raw
+    }
+
+    /// The debounced level currently held, if any.
+    #[must_use]
+    pub fn level(&self) -> Option<ButtonId> {
+        self.debounce.level()
+    }
+
     /// Wait for the next decoded button event.
     pub async fn next_event(&mut self) -> ButtonEvent {
         loop {
-            let raw = self.adc.read_blocking(&mut self.pin);
-            let before = self.debounce.level();
-            let level = self.debounce.update(self.ladder.classify(raw));
-            // Remember the conversion that carried the ladder onto a button, so
-            // the value behind a press can be reported with it. Sampled at the
-            // moment the level was believed, not at release, when the node has
-            // already returned to the idle rail.
-            if level.is_some() && level != before {
-                self.level_raw = raw;
-            }
-            let now = embassy_time::Instant::now().as_millis();
-            if let Some(event) = self.decoder.sample(level, now) {
+            let (event, wait) = self.poll().await;
+            if let Some(event) = event {
                 return event;
             }
-            // Sleep until the next sample, or until a pending long press or
-            // tap-run expires — whichever is sooner.
-            let wait = self.decoder.next_deadline_ms(now).map_or(POLL_MS, |d| d.min(POLL_MS));
-            embassy_time::Timer::after(embassy_time::Duration::from_millis(wait.max(1))).await;
+            embassy_time::Timer::after(embassy_time::Duration::from_millis(wait)).await;
         }
     }
 
-    /// One raw conversion, for calibrating [`Calibration::full_mv`] against the
-    /// board: hold each button and record the value.
-    pub fn read_raw(&mut self) -> u16 {
-        self.adc.read_blocking(&mut self.pin)
+    /// One raw conversion, for re-measuring the ladder against a board.
+    ///
+    /// Takes two, for the same reason [`poll`](Self::poll) does: a single read
+    /// returns the previous conversion's data, so on its own it reports the pad
+    /// as it was one sample ago.
+    ///
+    /// Still returns 0 for a short while after construction - the converter
+    /// needs longer to settle than a couple of milliseconds, and how much
+    /// longer is not established. Sample until it reads above the conversion
+    /// floor rather than trusting the first answer.
+    pub async fn read_raw(&mut self) -> u16 {
+        let _ = self.adc.read_oneshot(&mut self.pin).await;
+        self.adc.read_oneshot(&mut self.pin).await
     }
 
-    /// The raw conversion behind the most recent press, or `0` before the first.
+    /// The raw conversion behind the most recent press, or `0` before the
+    /// first.
     ///
     /// Reported alongside an event, this is what turns a bring-up run into the
-    /// ladder measurement: the nominal voltages are known exactly from the
-    /// resistors, so one raw code per button pins the scale that
-    /// [`Calibration`] cannot derive.
+    /// ladder measurement: one raw code per button is what [`LEVELS`] is made
+    /// of, and the only way to check it against a given board.
     #[must_use]
     pub fn level_raw(&self) -> u16 {
         self.level_raw
-    }
-
-    /// Replace the ladder calibration determined by [`read_raw`].
-    pub fn set_calibration(&mut self, cal: Calibration) {
-        self.ladder = Ladder::new(cal);
     }
 }
