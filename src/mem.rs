@@ -23,6 +23,12 @@ pub enum HeapProfile {
     Default,
     /// LVGL UI: DRAM for the object/style pool. Framebuffer is PSRAM, private.
     Lvgl,
+    /// LVGL UI *and* the radio. Wi-Fi's buffers and the blob's allocations come
+    /// out of internal DRAM and do not fit alongside LVGL in [`Self::Lvgl`]'s
+    /// 96 KiB -- association fails with `esp-alloc OOM` part-way through
+    /// bringing the stack up, which looks like a Wi-Fi fault rather than a
+    /// sizing one.
+    LvglWifi,
 }
 
 /// Register the global heap's DRAM regions for `profile`.
@@ -30,6 +36,7 @@ pub fn init_heap(profile: HeapProfile) {
     match profile {
         HeapProfile::Default => crate::init_heap_sized!(reclaimed: 8 * 1024, dram: 64 * 1024),
         HeapProfile::Lvgl => crate::init_heap_sized!(dram: 96 * 1024),
+        HeapProfile::LvglWifi => crate::init_heap_sized!(dram: 160 * 1024),
     }
 }
 
