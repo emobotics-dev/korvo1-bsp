@@ -6,7 +6,7 @@
 //! never app meaning.
 
 use esp_hal::{
-    Blocking,
+    Async,
     analog::adc::{Adc, AdcConfig, AdcPin, Attenuation},
     peripherals::{ADC1, GPIO42},
 };
@@ -341,7 +341,11 @@ impl ButtonResources {
         // effect; the signature requires one.
         let pin = config.enable_pin(self.pin, Attenuation::_11dB);
         Buttons {
-            adc: Adc::new(self.adc, config),
+            // Async, so a conversion is awaited on its completion interrupt.
+            // The blocking read spins on the done flag, and this driver is
+            // polled from a task - a spin there stalls every other task on the
+            // executor for the duration of the conversion.
+            adc: Adc::new(self.adc, config).into_async(),
             pin,
             ladder: Ladder::new(),
             decoder: Decoder::new(timing),
@@ -354,7 +358,7 @@ impl ButtonResources {
 
 /// The four front-panel buttons, decoded from the ADC ladder.
 pub struct Buttons {
-    adc: Adc<'static, ADC1<'static>, Blocking>,
+    adc: Adc<'static, ADC1<'static>, Async>,
     pin: AdcPin<GPIO42<'static>, ADC1<'static>>,
     ladder: Ladder,
     decoder: Decoder,
@@ -371,14 +375,14 @@ impl Buttons {
     /// [`next_event`](Self::next_event) so a caller can observe the raw ladder
     /// between events - during bring-up that is the only way to see what the
     /// converter is actually doing.
-    pub fn poll(&mut self) -> (Option<ButtonEvent>, u64) {
+    pub async fn poll(&mut self) -> (Option<ButtonEvent>, u64) {
         // Two conversions, and the second is the one that counts. The
         // converter returns the *previous* conversion's data, so a single read
         // reports the pad as it was one sample ago: while a button is held the
         // value alternates between the level and the idle rail, which decodes
         // as a burst of taps rather than one press.
-        let _ = self.adc.read_blocking(&mut self.pin);
-        let raw = self.adc.read_blocking(&mut self.pin);
+        let _ = self.adc.read_oneshot(&mut self.pin).await;
+        let raw = self.adc.read_oneshot(&mut self.pin).await;
         // An invalid conversion is not a release: keep the level and try again
         // on the next sample, or a held button would decode as a burst of taps.
         let Ok(sample) = self.ladder.classify(raw) else {
@@ -411,7 +415,7 @@ impl Buttons {
     /// Wait for the next decoded button event.
     pub async fn next_event(&mut self) -> ButtonEvent {
         loop {
-            let (event, wait) = self.poll();
+            let (event, wait) = self.poll().await;
             if let Some(event) = event {
                 return event;
             }
@@ -429,9 +433,9 @@ impl Buttons {
     /// needs longer to settle than a couple of milliseconds, and how much
     /// longer is not established. Sample until it reads above the conversion
     /// floor rather than trusting the first answer.
-    pub fn read_raw(&mut self) -> u16 {
-        let _ = self.adc.read_blocking(&mut self.pin);
-        self.adc.read_blocking(&mut self.pin)
+    pub async fn read_raw(&mut self) -> u16 {
+        let _ = self.adc.read_oneshot(&mut self.pin).await;
+        self.adc.read_oneshot(&mut self.pin).await
     }
 
     /// The raw conversion behind the most recent press, or `0` before the
