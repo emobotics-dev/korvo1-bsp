@@ -1,9 +1,25 @@
 [target.riscv32imafc-unknown-none-elf]
 # 80 MHz, not the 40 MHz default: LVGL renders from flash through the cache,
 # so instruction-fetch bandwidth gates it directly. Doubling the clock took
-# the benchmark from 73 ms to 50 ms a frame. QIO would double it again but
-# the ROM cannot load the image in quad mode - the flash chip's QE bit needs
-# a bootloader to set it.
+# the benchmark from 73 ms to 50 ms a frame.
+#
+# Quad mode is deliberately NOT requested here, and cannot be: it is not an
+# image setting. The ROM loads the second-stage bootloader in the mode written
+# in that bootloader's header and cannot boot quad, so ESP-IDF ships a DIO
+# header even when QIO is selected (`CONFIG_ESPTOOLPY_FLASHMODE_QIO=y` alongside
+# `FLASHMODE="dio"`) and raises the flash to quad from the bootloader instead.
+# Passing `-m qio` here puts quad in the header and the image stops loading -
+# which is exactly what an earlier attempt did.
+#
+# Quad is reached by flashing a bootloader built for it, e.g.
+#   espflash flash --bootloader <idf-build>/bootloader/bootloader.bin ...
+# Measured on this board, same binary, `lv_demo_benchmark` over 16 scenes:
+#   DIO  16 fps  48 ms render  74% cpu
+#   QIO  19 fps  38 ms render  70% cpu
+# Worth having: only ~88 KB of this firmware is pinned to IRAM, so most of
+# .text and all of .rodata - every font and image asset - comes over this bus.
+# `board::flash_fetch_mode()` reports what the running firmware actually got;
+# do not infer it from the build.
 runner = "espflash flash --monitor --chip esp32s31 --flash-freq 80mhz"
 rustflags = [
   "-C", "link-arg=-Tlinkall.x",
