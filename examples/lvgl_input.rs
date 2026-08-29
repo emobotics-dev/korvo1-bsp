@@ -415,6 +415,10 @@ async fn main(spawner: Spawner) {
     if let Some(c) = crumb {
         log::warn!("{} @ {} (reason {:#010x})", console::markers::PREV_PANIC, c.location, c.reason);
     }
+    // Which bootloader was flashed decides this, not this build - see
+    // `board::flash_fetch_mode`. Reported next to any timing measurement,
+    // because nearly all code and every font is fetched over this bus.
+    log::info!("flash fetch mode: {}", board::flash_fetch_mode().as_str());
 
     let psram = mem::psram_map(board.psram);
     let frames = FramePair::carve(psram).expect("two 800x480 RGB565 framebuffers");
