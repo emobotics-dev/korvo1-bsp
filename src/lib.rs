@@ -32,6 +32,7 @@ macro_rules! must_spawn {
 }
 
 pub mod board;
+pub mod driver;
 pub mod io;
 #[cfg(feature = "heap")]
 pub mod mem;

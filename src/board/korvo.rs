@@ -10,7 +10,7 @@ use esp_hal::{
     timer::{AnyTimer, timg::TimerGroup},
 };
 
-use crate::board::SystemResources;
+use crate::{board::SystemResources, io::buttons::ButtonResources};
 
 /// UART0 via the onboard CP2102N (GPIO58 TX, GPIO59 RX).
 pub struct Uart0Resources {
@@ -41,7 +41,12 @@ pub struct LcdResources {
     pub hsync: AnyPin<'static>,
     pub vsync: AnyPin<'static>,
     pub de: AnyPin<'static>,
-    /// GPIO38 — LCD_CS / display-enable on SUB3.
+    /// GPIO38 — `LCD_CS` on J14 pin 31, held high.
+    ///
+    /// Not the panel's display-enable: SUB3 keeps `LCD_DISP` on the panel FPC
+    /// behind a pull-up, and it never reaches the 2x20 header. This line is the
+    /// SPI chip select for the SUB2 panel, which needs a command sequence that
+    /// SUB3's ST7262E43 does not — holding it high leaves that bus idle.
     pub disp: AnyPin<'static>,
     pub dma: esp_hal::peripherals::DMA_AXI_CH0<'static>,
 }
@@ -54,6 +59,7 @@ pub struct Board {
     pub uart0: Uart0Resources,
     pub lcd: LcdResources,
     pub i2c0: I2c0,
+    pub buttons: ButtonResources,
     pub psram: esp_hal::peripherals::PSRAM<'static>,
     pub system: SystemResources<'static>,
 }
@@ -119,6 +125,7 @@ impl Board {
                 dma: peripherals.DMA_AXI_CH0,
             },
             i2c0,
+            buttons: ButtonResources { adc: peripherals.ADC1, pin: peripherals.GPIO42 },
             psram: peripherals.PSRAM,
             system,
         }
