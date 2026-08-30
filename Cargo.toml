@@ -71,6 +71,21 @@ log                 = "0.4"
 static_cell         = { version = "2.1.1", features = ["nightly"] }
 thiserror-no-std    = "2.0.2"
 
+# Emits `KORVO1_BSP_BUILD_MARK` for the `identity` feature. Host-only: a build
+# dependency is compiled for the build machine and never linked into firmware.
+#
+# NOT optional, deliberately, and the trade is worth stating. Cargo does not
+# pass `--cfg feature=...` to build scripts — only `CARGO_FEATURE_*` env vars —
+# so a build script cannot `#[cfg]` away a reference to an optional dependency:
+# the name would fail to resolve whenever the feature was off. Making it
+# unconditional costs a few seconds of host compilation on every build and buys
+# something worth more: this repo's own examples can turn `identity` on, so CI
+# can prove the feature still expands. It was unusable and uncheckable before —
+# nothing here could satisfy its contract, which is how it came to be broken
+# without anyone noticing.
+[build-dependencies]
+korvo1-bsp-build = { path = "korvo1-bsp-build" }
+
 [dev-dependencies]
 esp-backtrace        = { version = "0.20.0", features = ["esp32s31", "println"] }
 esp-println          = { version = "0.18.0", features = ["esp32s31", "log-04", "uart"], default-features = false }
@@ -93,6 +108,20 @@ required-features = ["ex-lvgl"]
 [[example]]
 name = "ppa_compose"
 path = "examples/ppa_compose.rs"
+required-features = ["ex-ppa"]
+
+# Shares `ex-ppa` rather than adding a feature of its own: it needs exactly the
+# same console + RTOS bring-up and no LVGL, and it touches no PPA or display
+# peripheral. A second nearly-identical feature would be one more thing to keep
+# in step for no gain.
+[[example]]
+name = "console_flood"
+path = "examples/console_flood.rs"
+required-features = ["ex-ppa"]
+
+[[example]]
+name = "console_panic"
+path = "examples/console_panic.rs"
 required-features = ["ex-ppa"]
 
 [profile.dev]

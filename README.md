@@ -50,3 +50,90 @@ Flash:
 ```sh
 cargo run --release --example rgb_scanout --features ex-lvgl
 ```
+
+## Hardware-in-the-loop (`korvo1-hil`)
+
+A host tool that claims a board, puts the right image on it, and captures what
+it says — the parts a shell script gets wrong. Modelled on
+[`m5stack-core-hil`](http://forgejo:3000/emobotics/m5stack-core); it lives in
+`korvo1-hil/` as its own workspace, so the RISC-V settings above do not
+cross-compile it to the board.
+
+```sh
+cp hil.toml.example hil.toml     # name your board; hil.toml is gitignored
+$EDITOR hil.toml
+
+korvo1-hil --board korvo1 --read-identity
+korvo1-hil --board korvo1 \
+    --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/rgb_scanout \
+    --await-boot 'first frame' --capture 20
+```
+
+`--ensure-image` asks the board what it is running and writes only if it
+differs, so an unchanged image costs a reset rather than a flash. It verifies
+the write took by reading the board back, which a stamp file cannot do.
+
+**Why the reset needs no probe.** The console is a CP2102N — a separate chip
+from the ESP32-S31 — so it does not re-enumerate when the SoC resets. `EN` is
+pulsed on the descriptor the harness is already holding, and the capture spans
+the whole boot: no release, no re-open, no window where the board's first words
+go nowhere. `reset = "espflash"` in `hil.toml` is the escape hatch if a board's
+auto-reset circuit does not respond.
+
+Two things the firmware has to announce, because a capture cannot infer either:
+`[CONSOLE-DROP …]` when the console ring overran (it overwrites its *oldest*
+bytes, which is exactly where the identity line is), and `[PANIC] …` before the
+panic handler halts (a panicked board goes quiet, which every timeout would
+otherwise blame on the budget). The harness refuses to conclude anything past
+either.
+
+Building and testing it:
+
+```sh
+cd korvo1-hil && cargo test          # host tier, no board needed
+KORVO1_HIL_BOARD=<CP2102N-serial> \
+  KORVO1_HIL_IMAGE=target/riscv32imafc-unknown-none-elf/release/examples/rgb_scanout \
+  cargo test -- --ignored --test-threads=1    # needs the rig
+```
+
+`--test-threads=1` because a physical port is shared mutable state; without it
+two tests open the same tty and both see holes.
+
+### Proving the hole check can fire
+
+`no_holes` is only worth having if the marker really appears, and no ordinary
+example logs faster than the ~11 KB/s the console drains at — waiting for a
+natural overrun is hoping, not testing. `examples/console_flood.rs` forces one:
+the drain is a task on the same executor, so logging in a tight loop with no
+`.await` starves it and the 4 KiB ring overruns by arithmetic rather than luck.
+
+```sh
+cargo build --release --example console_flood --features ex-ppa
+korvo1-hil --serial <CP2102N-serial> \
+    --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/console_flood \
+    --capture 15
+```
+
+The harness is **expected to fail** that run — `the board's console ring
+overran and discarded output — [CONSOLE-DROP 21105B]`. That failure is the
+pass. Re-flash `rgb_scanout` afterwards to put the board back.
+
+### Proving the panic check can fire
+
+Same argument for the other marker. A panicked board goes **quiet**, which every
+wait would otherwise report as a deadline — sending the next reader at the
+budget instead of at the panic. `io::console::on_panic` prevents that by
+flushing the ring synchronously before halting, and that flush only ever runs
+when things have already gone wrong, so no healthy boot exercises it.
+`examples/console_panic.rs` does:
+
+```sh
+cargo build --release --example console_panic --features ex-ppa
+korvo1-hil --serial <CP2102N-serial> \
+    --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/console_panic \
+    --capture 10
+```
+
+Expected failure: `the firmware PANICKED and halted — [PANIC] panicked at
+examples/console_panic.rs:71:5: console_panic: deliberate …`. This example
+halts, so re-flash a real image afterwards.

@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# This is a HOST tool. The repo root's `.cargo/config.toml` pins
+# `target = "riscv32imafc-unknown-none-elf"`, and cargo merges config by
+# DIRECTORY hierarchy — being its own workspace does not exempt this crate, so
+# without this file `cargo test` here cross-compiles the harness to the board
+# and fails with "can't find crate for `std`".
+#
+# Nearest config wins, so naming the host target here is the whole fix.
+[build]
+target = "x86_64-unknown-linux-gnu"
+
+# The root config also sets `build-std = ["alloc", "core"]` for the board, and
+# that is inherited here too. Left alone it rebuilds `core` for the host on top
+# of the `core` that host `std` already carries, and the compile dies with
+# "duplicate lang item in crate `core`: sized".
+[unstable]
+build-std = ["std"]
+
+# The root config sets a RISC-V cross `CC` for the LVGL example's build scripts.
+# `[env]` entries from an outer config cannot be removed, only overridden, and
+# left alone this one names a compiler that need not be installed where the
+# harness is built. Pointed back at the host compiler; nothing here compiles C.
+[env]
+CC_riscv32imafc-unknown-none-elf = "cc"
