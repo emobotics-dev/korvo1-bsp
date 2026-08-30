@@ -27,6 +27,19 @@ use log::{Level, LevelFilter, Log, Metadata, Record};
 pub mod markers {
     pub const IDENTITY: &str = "identity:";
     pub const PREV_PANIC: &str = "[prev-panic]";
+    /// Emitted when the ring overran and discarded output.
+    ///
+    /// The ring overwrites its **oldest** bytes, which are the earliest of the
+    /// boot — [`IDENTITY`] among them. So an unmarked overrun is
+    /// indistinguishable from an image that carries no identity at all, and the
+    /// only symptom is a re-flash nobody needed. `korvo1-hil` treats this marker
+    /// as a veto on every conclusion drawn from the capture, which it can only
+    /// do if the loss is announced.
+    ///
+    /// Written **straight to the UART, never through the ring**: a marker in the
+    /// ring is itself overwritable, and a sustained overrun would destroy
+    /// exactly the marker reporting it.
+    pub const DROP: &str = "[CONSOLE-DROP";
 }
 
 #[cfg(feature = "console-serial")]
@@ -91,11 +104,20 @@ struct Ring {
     buf: [u8; RING_CAP],
     head: usize,
     tail: usize,
+    /// Bytes overwritten before anyone drained them, since the last time the
+    /// loss was reported.
+    ///
+    /// A COUNTER rather than a marker pushed into the ring, because a marker in
+    /// the ring is itself overwritable — and the moment it would matter most, a
+    /// sustained overrun, is exactly when it would be destroyed. This lives
+    /// beside the buffer, so no amount of further loss can erase the fact that
+    /// loss happened.
+    dropped: usize,
 }
 
 impl Ring {
     const fn new() -> Self {
-        Self { buf: [0; RING_CAP], head: 0, tail: 0 }
+        Self { buf: [0; RING_CAP], head: 0, tail: 0, dropped: 0 }
     }
 
     fn push(&mut self, bytes: &[u8]) {
@@ -104,8 +126,23 @@ impl Ring {
             self.head = (self.head + 1) % RING_CAP;
             if self.head == self.tail {
                 self.tail = (self.tail + 1) % RING_CAP;
+                // The OLDEST byte just went. That end of the ring holds the
+                // earliest output of the boot — the identity line — so a silent
+                // overrun looks exactly like an image that carries none, and
+                // gets "fixed" by a flash nobody needed.
+                self.dropped = self.dropped.saturating_add(1);
             }
         }
+    }
+
+    /// How many bytes were lost, clearing the count.
+    ///
+    /// Read-and-clear so each loss is reported once: a drainer that reported the
+    /// same running total every time would turn one overrun into a marker on
+    /// every line thereafter.
+    #[cfg(feature = "console-serial")]
+    fn take_dropped(&mut self) -> usize {
+        core::mem::replace(&mut self.dropped, 0)
     }
 
     #[cfg(feature = "console-serial")]
@@ -118,6 +155,25 @@ impl Ring {
         }
         n
     }
+}
+
+/// The loss marker for `n` discarded bytes, ready to go straight to the UART.
+///
+/// Returned rather than written here so each drain emits it through whichever
+/// transmitter it holds — the async task has the driver, the panic path may only
+/// have the FIFO — without this needing to know which.
+///
+/// The width is bounded by `usize::MAX` on this 32-bit target: the longest
+/// possible line is `[CONSOLE-DROP 4294967295B]\n`, 27 bytes.
+#[cfg(feature = "console-serial")]
+fn drop_marker(n: usize) -> String<32> {
+    let mut s = String::new();
+    // Infallible at this capacity, and a truncated marker would still contain
+    // `markers::DROP` and so still veto the capture — which is the property that
+    // matters. Nothing is done about an error because there is nothing useful to
+    // do: this is the path that reports lost output.
+    let _ = write!(s, "{} {n}B]\n", markers::DROP);
+    s
 }
 
 /// `fmt::Write` straight into the ring, so a message of any length gets out in
@@ -189,7 +245,20 @@ async fn drain_task() -> ! {
         let Some(TxCell(mut tx)) = TX.lock(|t| t.borrow_mut().take()) else { continue };
         let mut tmp = [0u8; 256];
         loop {
-            let n = RING.lock(|r| r.borrow_mut().pop_slice(&mut tmp));
+            // Taken together under one lock, so the count belongs to the bytes
+            // that follow it: `lost` is what was discarded from in FRONT of
+            // `tmp`, which is where the ring drops from. Checked every
+            // iteration, not once, because a log call from an interrupt can
+            // overrun the ring while this task is awaiting a write.
+            let (lost, n) = RING.lock(|r| {
+                let mut r = r.borrow_mut();
+                (r.take_dropped(), r.pop_slice(&mut tmp))
+            });
+            if lost > 0 {
+                // Around the ring, not through it, and BEFORE the surviving
+                // bytes — the loss happened at that point in the stream.
+                let _ = tx.write_all(drop_marker(lost).as_bytes()).await;
+            }
             if n == 0 {
                 break;
             }
@@ -238,21 +307,32 @@ pub unsafe fn flush_blocking() {
         return;
     };
     let mut tmp = [0u8; 256];
-    loop {
-        let n = RING.lock(|r| r.borrow_mut().pop_slice(&mut tmp));
-        if n == 0 {
-            break;
-        }
+    // Writes `bytes` with the same give-up rule as the ring drain below: the
+    // bytes are already out of the ring, so a refusing transmitter costs this
+    // chunk rather than hanging a panic path forever.
+    let push = |tx: &mut ConsoleTxAsync<'static>, bytes: &[u8]| {
         let mut sent = 0;
-        while sent < n {
-            match tx.write(&tmp[sent..n]) {
-                // The bytes were already taken out of the ring, so a refusing
-                // transmitter costs this chunk. Better than looping forever on
-                // a UART that will not drain.
+        while sent < bytes.len() {
+            match tx.write(&bytes[sent..]) {
                 Ok(0) | Err(_) => break,
                 Ok(w) => sent += w,
             }
         }
+    };
+    loop {
+        let (lost, n) = RING.lock(|r| {
+            let mut r = r.borrow_mut();
+            (r.take_dropped(), r.pop_slice(&mut tmp))
+        });
+        if lost > 0 {
+            // A panic during a burst is exactly when the ring overruns, so this
+            // is the path where the marker is most likely to be needed.
+            push(&mut tx, drop_marker(lost).as_bytes());
+        }
+        if n == 0 {
+            break;
+        }
+        push(&mut tx, &tmp[..n]);
     }
     let _ = tx.flush();
     TX.lock(|t| *t.borrow_mut() = Some(TxCell(tx)));
@@ -275,22 +355,38 @@ fn flush_via_fifo() {
     // runs only when its driver handle is unreachable.
     let uart = unsafe { &*esp32s31::UART0::PTR };
     let mut tmp = [0u8; 256];
-    loop {
-        let n = RING.lock(|r| r.borrow_mut().pop_slice(&mut tmp));
-        if n == 0 {
-            break;
-        }
-        for &byte in &tmp[..n] {
+    // `false` means the transmitter would not take the byte within the spin
+    // budget, and the caller must give up rather than keep feeding a wedged
+    // FIFO. Returning it rather than `return`ing from inside the loop is what
+    // lets the marker and the ring bytes share one give-up rule.
+    let push = |bytes: &[u8]| -> bool {
+        for &byte in bytes {
             // Bounded wait: give up on this byte rather than spin forever.
             let mut spins = 0u32;
             while uart.status().read().txfifo_cnt().bits() >= FIFO_LIMIT {
                 spins += 1;
                 if spins > 100_000 {
-                    return;
+                    return false;
                 }
                 core::hint::spin_loop();
             }
             uart.fifo().write(|w| unsafe { w.rxfifo_rd_byte().bits(byte) });
+        }
+        true
+    };
+    loop {
+        let (lost, n) = RING.lock(|r| {
+            let mut r = r.borrow_mut();
+            (r.take_dropped(), r.pop_slice(&mut tmp))
+        });
+        if lost > 0 && !push(drop_marker(lost).as_bytes()) {
+            return;
+        }
+        if n == 0 {
+            break;
+        }
+        if !push(&tmp[..n]) {
+            return;
         }
     }
 }

@@ -67,14 +67,16 @@ pub const PANIC_MARKER: &str = "[PANIC]";
 /// What `korvo1-bsp`'s console writes when its ring overran.
 ///
 /// The ring is overwrite-**oldest**, so an overrun destroys the earliest output
-/// — the identity. Written straight to TX, bypassing the ring, so it cannot
-/// itself be lost. Duplicated from `korvo1_bsp::io::console::markers::DROP`.
+/// — the identity. The BSP counts the lost bytes beside the buffer and every
+/// drain writes that count straight to the UART, around the ring, so neither
+/// the fact nor the marker reporting it can be destroyed by further loss.
+/// Duplicated from `korvo1_bsp::io::console::markers::DROP`.
 ///
 /// **A firmware that does not emit this makes [`console_hole`] blind, not
 /// safe.** An overrun then looks exactly like an image carrying no identity,
-/// and the only visible symptom is a flash nobody asked for. If you are
-/// pointing this harness at an older image, treat a surprising `NoIdentity` as
-/// suspect.
+/// and the only visible symptom is a flash nobody asked for. Images built
+/// before the marker existed are in that position, so treat a surprising
+/// `NoIdentity` from an old image as suspect rather than as an answer.
 pub const DROP_MARKER: &str = "[CONSOLE-DROP";
 
 /// How long `EN` is held low by [`reset_lines_sequence`].
@@ -747,6 +749,20 @@ mod tests {
         let mut l = Listener::new(Scripted::new(&["[PANIC] panicked at 'x', src/lib.rs:9\n"]));
         let _ = l.wait_for(PANIC_MARKER, SHORT);
         assert_eq!(panic_line(&l).as_deref(), Some("[PANIC] panicked at 'x', src/lib.rs:9"));
+    }
+
+    /// The drop marker is a contract between two crates that cannot import each
+    /// other, so the exact emitted shape is pinned here.
+    /// `korvo1_bsp::io::console::drop_marker` formats `"{DROP} {n}B]\n"`, and a
+    /// harness that looked for anything else would silently stop vetoing holed
+    /// captures — a check that cannot fire, which is worse than no check.
+    #[test]
+    fn the_drop_marker_matches_what_the_bsp_emits() {
+        assert_eq!(DROP_MARKER, "[CONSOLE-DROP");
+        let emitted = "[CONSOLE-DROP 512B]\n";
+        let mut l = Listener::new(Scripted::new(&[emitted]));
+        let _ = l.wait_for(DROP_MARKER, SHORT);
+        assert_eq!(console_hole(&l).as_deref(), Some("[CONSOLE-DROP 512B]"));
     }
 
     #[test]

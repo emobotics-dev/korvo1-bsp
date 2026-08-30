@@ -23,14 +23,24 @@
 //! words go nowhere. [`board::Reset::SerialLines`] is built on that, and it is
 //! why the default route needs neither a debug probe nor a subprocess.
 //!
-//! ## What it must be told, because the board cannot say
+//! ## What the board has to tell it, because nothing else can
 //!
-//! `korvo1-bsp`'s console ring is 4 KiB and overwrites its **oldest** bytes.
-//! Where the firmware marks that loss ([`board::DROP_MARKER`]) an overrun is
-//! evidence; where it does not, an overrun is indistinguishable from an image
-//! that carries no identity, and the only symptom is a flash nobody asked for.
-//! [`board::no_holes`] is the check; a firmware that never emits the marker
-//! makes it blind rather than safe.
+//! Two facts a capture cannot infer, so the firmware announces them and this
+//! crate refuses to conclude anything past either.
+//!
+//! `korvo1-bsp`'s console ring is 4 KiB and overwrites its **oldest** bytes —
+//! an unmarked overrun is therefore indistinguishable from an image that
+//! carries no identity, and the only symptom is a flash nobody asked for. The
+//! BSP counts the loss beside the buffer and every drain writes that count
+//! straight to the UART ([`board::DROP_MARKER`]), so [`board::no_holes`] is
+//! evidence rather than inference. Against an image built before that marker
+//! existed the check is blind, not safe.
+//!
+//! A panicked board goes **quiet**, which every wait here reports as a deadline
+//! — sending the next reader at the budget instead of at the panic. The BSP's
+//! handler flushes synchronously before halting, so the message does reach the
+//! wire ([`board::PANIC_MARKER`]) and [`board::no_panic`] turns it into the
+//! failure it is.
 //!
 //! ## Module boundaries
 //!
