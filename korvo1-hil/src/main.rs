@@ -336,8 +336,10 @@ fn run(cli: &Cli) -> Result<(), String> {
     // transcript matters.
     let cap = cli.out.join(format!("{}-transcript.log", target.board.id.replace(':', "-")));
     let sink = fs::File::create(&cap).map_err(|e| format!("cannot create {}: {e}", cap.display()))?;
-    let port = DrainedSource::open(&target.board.port, target.board.baud)
-        .map_err(|e| format!("{}: {e}", target.board.port))?;
+    // Not prefixed with the port: `SerialSource::open` already names it in
+    // every error it produces, and prefixing here printed the whole by-id
+    // path twice in one line, which reads like two different failures.
+    let port = DrainedSource::open(&target.board.port, target.board.baud).map_err(|e| e.to_string())?;
     let mut l = Listener::new(port).streaming_to(Box::new(sink));
     note(quiet, &format!("korvo1-hil: streaming transcript -> {}", cap.display()));
 
