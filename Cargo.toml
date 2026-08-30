@@ -95,6 +95,15 @@ name = "ppa_compose"
 path = "examples/ppa_compose.rs"
 required-features = ["ex-ppa"]
 
+# Shares `ex-ppa` rather than adding a feature of its own: it needs exactly the
+# same console + RTOS bring-up and no LVGL, and it touches no PPA or display
+# peripheral. A second nearly-identical feature would be one more thing to keep
+# in step for no gain.
+[[example]]
+name = "console_flood"
+path = "examples/console_flood.rs"
+required-features = ["ex-ppa"]
+
 [profile.dev]
 opt-level = "s"
 

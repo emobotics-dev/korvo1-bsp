@@ -91,5 +91,29 @@ Building and testing it:
 
 ```sh
 cd korvo1-hil && cargo test          # host tier, no board needed
-KORVO1_HIL_BOARD=<CP2102N-serial> cargo test -- --ignored   # needs the rig
+KORVO1_HIL_BOARD=<CP2102N-serial> \
+  KORVO1_HIL_IMAGE=target/riscv32imafc-unknown-none-elf/release/examples/rgb_scanout \
+  cargo test -- --ignored --test-threads=1    # needs the rig
 ```
+
+`--test-threads=1` because a physical port is shared mutable state; without it
+two tests open the same tty and both see holes.
+
+### Proving the hole check can fire
+
+`no_holes` is only worth having if the marker really appears, and no ordinary
+example logs faster than the ~11 KB/s the console drains at — waiting for a
+natural overrun is hoping, not testing. `examples/console_flood.rs` forces one:
+the drain is a task on the same executor, so logging in a tight loop with no
+`.await` starves it and the 4 KiB ring overruns by arithmetic rather than luck.
+
+```sh
+cargo build --release --example console_flood --features ex-ppa
+korvo1-hil --serial <CP2102N-serial> \
+    --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/console_flood \
+    --capture 15
+```
+
+The harness is **expected to fail** that run — `the board's console ring
+overran and discarded output — [CONSOLE-DROP 21105B]`. That failure is the
+pass. Re-flash `rgb_scanout` afterwards to put the board back.
