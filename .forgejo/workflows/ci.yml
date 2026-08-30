@@ -57,6 +57,12 @@ jobs:
       - name: Build example rgb_scanout
         run: cargo +nightly -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --example rgb_scanout --features ex-lvgl
 
+      # The fixture that makes `korvo1-hil`'s hole check able to fire at all.
+      # Built here so it cannot rot into a test nobody can run — which would
+      # quietly take the check with it.
+      - name: Build example console_flood
+        run: cargo +nightly -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --example console_flood --features ex-ppa
+
   # The HIL harness is a HOST tool: std, x86_64, no esp-hal in it. It has its own
   # workspace and its own .cargo/config.toml naming the host target, precisely so
   # the repo root's RISC-V settings do not cross-compile it to the board — so it
