@@ -292,19 +292,56 @@ impl<S: Source> Listener<S> {
     /// **not** a hit — and the cursor does not move, so the same bytes are
     /// reconsidered once more arrive. Moving it would consume the partial line
     /// and the completed one could never be found.
+    ///
+    /// **Scanned over bytes**, and the cursor arithmetic is why.
+    ///
+    /// This used to search `String::from_utf8_lossy(&buffer[cursor..])` and
+    /// then do `cursor += line_end`, mixing two coordinate systems: lossy
+    /// conversion replaces each invalid byte with U+FFFD, which is *three*
+    /// bytes, so the string is longer than the slice it came from and the
+    /// cursor advanced too far — silently skipping bytes no wait had
+    /// examined. One burst of line noise could therefore make the identity
+    /// that followed it unmatchable, and the only symptom is a flash nobody
+    /// needed.
+    ///
+    /// That is not exotic on this board. Pulsing `EN` restarts the SoC while
+    /// the CP2102N stays open, so the UART line is undriven across the
+    /// reset and framing garbage on the wire is the ordinary case —
+    /// arriving immediately before the boot output this scan exists to
+    /// find.
+    ///
+    /// Only the returned line is converted, and lossily, because it is for a
+    /// person to read; the buffer and the cursor stay bytes throughout.
     fn scan(&mut self, pattern: &str, need_newline: bool) -> Option<String> {
-        let hay = String::from_utf8_lossy(&self.buffer[self.cursor.min(self.buffer.len())..]).into_owned();
-        let at = hay.find(pattern)?;
-        let nl = hay[at..].find('\n').map(|i| at + i);
+        let from = self.cursor.min(self.buffer.len());
+        let hay = &self.buffer[from..];
+        let at = find_sub(hay, pattern.as_bytes())?;
+        let nl = hay[at..].iter().position(|&b| b == b'\n').map(|i| at + i);
         if need_newline && nl.is_none() {
             return None;
         }
-        let line_start = hay[..at].rfind('\n').map_or(0, |i| i + 1);
+        let line_start = hay[..at].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
         let line_end = nl.unwrap_or(hay.len());
-        let line = hay[line_start..line_end].trim_end_matches('\r').to_string();
+        let line = String::from_utf8_lossy(&hay[line_start..line_end]).trim_end_matches('\r').to_string();
         self.cursor += line_end;
         Some(line)
     }
+}
+
+/// Naive substring search over bytes.
+///
+/// `std` has no `slice::find`, and this module's whole point is that offsets
+/// stay in the one coordinate system the cursor lives in. A capture is tens of
+/// kilobytes scanned a handful of times, so nothing cleverer is warranted.
+///
+/// Searching a UTF-8 needle over raw bytes cannot produce a false positive:
+/// UTF-8 is self-synchronising, so a multi-byte sequence never appears at a
+/// non-character boundary.
+fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    (0..=hay.len() - needle.len()).find(|&i| &hay[i..i + needle.len()] == needle)
 }
 
 #[cfg(test)]
@@ -735,6 +772,64 @@ mod tests {
         let b = &l.source.as_ref().expect("source attached").budgets;
         assert!(b.len() >= 2, "expected several reads, got {}", b.len());
         assert!(b[1] < b[0], "budget must shrink: {:?} then {:?}", b[0], b[1]);
+    }
+
+    /// THE cursor bug this module had, and the reason `scan` works on bytes.
+    ///
+    /// A lossy `String` view replaces each invalid byte with U+FFFD — three
+    /// bytes for one — so a cursor advanced by an offset into that string runs
+    /// PAST the corresponding point in the buffer, silently skipping bytes no
+    /// wait has examined. Here the noise is 8 invalid bytes, so the old code
+    /// over-advanced by 16 and stepped clean over the identity behind it.
+    ///
+    /// Not a corner case on this board: pulsing `EN` restarts the SoC while the
+    /// CP2102N stays open, so the line is undriven across the reset and framing
+    /// garbage lands immediately before the boot output — exactly this shape.
+    #[test]
+    fn noise_before_a_pattern_does_not_desync_the_cursor() {
+        let noise = vec![0xff; 8];
+        let mut l = Listener::new(Scripted {
+            chunks: vec![
+                // Noise and its newline, then the line that matters. Two separate
+                // reads, so the first wait consumes only the noise line.
+                Ok([noise.as_slice(), b"\n"].concat()),
+                Ok(b"INFO: identity: rgb_scanout version=0.1.0 app_elf_sha256=d862a888b3f7\n".to_vec()),
+            ],
+            budgets: Vec::new(),
+        });
+
+        // A wait that matches inside the NOISE line, which is what moves the
+        // cursor over the corrupted bytes.
+        assert!(matches!(l.wait_for_line("\u{fffd}", Duration::from_millis(120)), Outcome::DeadlineExpired));
+
+        match l.wait_for_line("identity:", Duration::from_secs(1)) {
+            Outcome::Matched(line) => {
+                assert!(line.contains("app_elf_sha256=d862a888b3f7"), "the whole line must survive: {line}");
+            }
+            other => panic!("the identity behind the noise must still be found, got {other:?}"),
+        }
+    }
+
+    /// The same property stated on the cursor directly: consuming a line made
+    /// of invalid bytes must advance by the BYTE length of that line, not
+    /// by the length of its lossy rendering.
+    #[test]
+    fn consuming_a_noisy_line_advances_the_cursor_by_its_byte_length() {
+        let mut l = Listener::new(Scripted {
+            chunks: vec![Ok([&[0xffu8; 4][..], b" marker\n", b"after\n"].concat())],
+            budgets: Vec::new(),
+        });
+        assert!(matches!(l.wait_for_line("marker", Duration::from_secs(1)), Outcome::Matched(_)));
+        // 4 noise bytes + " marker" (7) = 11, the index OF the newline: a
+        // consumed line leaves the cursor on its terminator, which is what lets
+        // the next scan find the following line's start. A lossy view would
+        // have said 4*3 + 7 = 19, running eight bytes into the line
+        // after it.
+        assert_eq!(l.cursor, 11, "the cursor must index the raw buffer, not a lossy view of it");
+        match l.wait_for_line("after", Duration::from_secs(1)) {
+            Outcome::Matched(line) => assert_eq!(line, "after"),
+            other => panic!("the next line must be intact, got {other:?}"),
+        }
     }
 
     /// Non-UTF8 noise on the wire (line noise, a half-flashed board, a UART
