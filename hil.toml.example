@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Rig configuration for `korvo1-hil`. Copy to `hil.toml` at the top of your
+# checkout and edit — `hil.toml` is gitignored, because which boards are plugged
+# into which machine is a fact about YOUR bench and nobody else's.
+#
+#   cp hil.toml.example hil.toml
+#   $EDITOR hil.toml
+#   korvo1-hil --board korvo1 --read-identity
+#
+# The tool looks for `hil.toml` here, in any parent directory, and finally in
+# ~/.config/korvo1-hil/. Name one explicitly with `--config` or
+# $KORVO1_HIL_CONFIG. A board can also be addressed with no config at all:
+#
+#   korvo1-hil --serial 0080687f0b72f011861dfd9e1045c30f --read-identity
+#
+# EVERY KEY IS CHECKED. A key this file does not define below is an error naming
+# the line, not something quietly skipped — a typo'd `flash_frequency` must not
+# leave you running with a setting you believed was in effect.
+
+# Which rig `--board` means when `--rig` is not given.
+default_rig = "bench"
+
+# ── The Korvo-1 itself ────────────────────────────────────────────────────────
+[rigs.bench.korvo1]
+
+# The onboard CP2102N's USB serial number — the board's stable identity, used
+# both to build the /dev/serial/by-id path and to key the lock. NEVER a ttyUSB
+# number: those renumber on replug, and two runs would claim one board under two
+# names.
+#
+# Find it with:
+#   ls -l /dev/serial/by-id/ | grep CP2102N
+# The name is
+#   usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_<THIS>-if00-port0
+serial = "0080687f0b72f011861dfd9e1045c30f"
+
+# Optional, and worth setting. A substring your application prints AFTER the
+# BSP's identity line. It buys exactly one distinction: "the board booted but
+# this image cannot say what it is" versus "the board never reached the
+# application at all". Without it those collapse into the weaker answer, and a
+# bad image can be mistaken for an old one.
+banner = "rgb_scanout"
+
+# Everything below is optional; the defaults are the right ones for a stock
+# Korvo-1 and are listed here so you can see what you are inheriting.
+
+# baud = 115200          # what korvo1-bsp brings UART0 up at
+# reset = "serial-lines" # pulse EN on the console tty, WITHOUT releasing it.
+#                        # The CP2102N is a separate chip from the ESP32-S31, so
+#                        # it does not reset with the SoC and the capture spans
+#                        # the whole boot. Only change this if the pulse does
+#                        # not restart your board — see the escape hatch below.
+# chip = "esp32s31"
+# flash_freq = "80mhz"   # matches .cargo/config.toml, so `cargo run` and the
+#                        # harness write byte-identical images. espflash's own
+#                        # default for this chip is 40 MHz.
+# flash_size = "16mb"
+# partition_table = "partitions.csv"
+
+# ── Escape hatch: a board whose reset lines this cannot drive ─────────────────
+# If `--read-identity` reports that the board never reached the application, and
+# the board is demonstrably alive, the RTS pulse is not reaching EN. Hand the
+# reset to espflash instead. It works, but it must RELEASE the console across
+# the reset and re-open into a boot already under way, so it is second choice.
+#
+# [rigs.bench.korvo1]
+# serial = "0080687f0b72f011861dfd9e1045c30f"
+# reset  = "espflash"
+
+# ── A rig that resets over JTAG instead ──────────────────────────────────────
+# The ESP32-S31 also exposes a native USB-Serial-JTAG. Resetting through it
+# leaves the CP2102N console untouched, which is just as good as the held-line
+# route — but it needs a `probe-rs` that knows this chip, which is newer than
+# the ESP32-S3 support most builds carry. Opt in per board, and name the probe:
+# on a rig with two ESP probes an unqualified reset can restart the other board.
+#
+# The probe serial is the SoC's MAC, from
+#   ls -l /dev/serial/by-id/ | grep USB_JTAG
+#
+# [rigs.bench.korvo1]
+# serial = "0080687f0b72f011861dfd9e1045c30f"
+# reset  = "probe-rs"
+# chip   = "esp32s31"
+# probe  = "303a:1001:24:58:7C:E9:32:48"
+
+# ── A board on some other bridge ─────────────────────────────────────────────
+# For anything whose by-id name this crate does not construct. State the port,
+# and give it a stable id of its own — the lock refuses a tty path, because a
+# lock keyed to a renumbering index is not a lock.
+#
+# [rigs.bench.ft232]
+# port = "/dev/serial/by-id/usb-FTDI_FT232R_A50285BI-if00-port0"
+# id   = "bench-ft232-A50285BI"
+# baud = 115200
+
+# ── A second bench ───────────────────────────────────────────────────────────
+# The same board name resolves differently per rig, so moving a checkout to
+# another machine is a `--rig` away rather than a code change.
+#
+# [rigs.lab2.korvo1]
+# serial = "ffffffffffffffffffffffffffffffff"

@@ -7,3 +7,7 @@ BSP for ESP32-S31-Korvo-1. Match `m5stack-core` APIs so oxicharge can port.
 - Console: UART0 GPIO58/59 @ 115200 through the CP2102N.
 - LVGL example: `cargo build --release --example rgb_scanout --features ex-lvgl`
 - oxivgl is git-pinned from `http://forgejo:3000/emobotics/oxivgl.git` — see README.
+- HIL: `korvo1-hil/` (own workspace, host tool). `hil.toml` names the rig's
+  boards — copy `hil.toml.example`. Reset is an in-process RTS pulse on the
+  CP2102N, which does not reset with the SoC, so the console is never released.
+- espflash must come from git: `--chip esp32s31` postdates the 4.5.0 release.

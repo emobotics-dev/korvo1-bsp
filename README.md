@@ -50,3 +50,46 @@ Flash:
 ```sh
 cargo run --release --example rgb_scanout --features ex-lvgl
 ```
+
+## Hardware-in-the-loop (`korvo1-hil`)
+
+A host tool that claims a board, puts the right image on it, and captures what
+it says — the parts a shell script gets wrong. Modelled on
+[`m5stack-core-hil`](http://forgejo:3000/emobotics/m5stack-core); it lives in
+`korvo1-hil/` as its own workspace, so the RISC-V settings above do not
+cross-compile it to the board.
+
+```sh
+cp hil.toml.example hil.toml     # name your board; hil.toml is gitignored
+$EDITOR hil.toml
+
+korvo1-hil --board korvo1 --read-identity
+korvo1-hil --board korvo1 \
+    --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/rgb_scanout \
+    --await-boot 'first frame' --capture 20
+```
+
+`--ensure-image` asks the board what it is running and writes only if it
+differs, so an unchanged image costs a reset rather than a flash. It verifies
+the write took by reading the board back, which a stamp file cannot do.
+
+**Why the reset needs no probe.** The console is a CP2102N — a separate chip
+from the ESP32-S31 — so it does not re-enumerate when the SoC resets. `EN` is
+pulsed on the descriptor the harness is already holding, and the capture spans
+the whole boot: no release, no re-open, no window where the board's first words
+go nowhere. `reset = "espflash"` in `hil.toml` is the escape hatch if a board's
+auto-reset circuit does not respond.
+
+Two things the firmware has to announce, because a capture cannot infer either:
+`[CONSOLE-DROP …]` when the console ring overran (it overwrites its *oldest*
+bytes, which is exactly where the identity line is), and `[PANIC] …` before the
+panic handler halts (a panicked board goes quiet, which every timeout would
+otherwise blame on the budget). The harness refuses to conclude anything past
+either.
+
+Building and testing it:
+
+```sh
+cd korvo1-hil && cargo test          # host tier, no board needed
+KORVO1_HIL_BOARD=<CP2102N-serial> cargo test -- --ignored   # needs the rig
+```
