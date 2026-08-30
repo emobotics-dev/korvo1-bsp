@@ -117,3 +117,23 @@ korvo1-hil --serial <CP2102N-serial> \
 The harness is **expected to fail** that run — `the board's console ring
 overran and discarded output — [CONSOLE-DROP 21105B]`. That failure is the
 pass. Re-flash `rgb_scanout` afterwards to put the board back.
+
+### Proving the panic check can fire
+
+Same argument for the other marker. A panicked board goes **quiet**, which every
+wait would otherwise report as a deadline — sending the next reader at the
+budget instead of at the panic. `io::console::on_panic` prevents that by
+flushing the ring synchronously before halting, and that flush only ever runs
+when things have already gone wrong, so no healthy boot exercises it.
+`examples/console_panic.rs` does:
+
+```sh
+cargo build --release --example console_panic --features ex-ppa
+korvo1-hil --serial <CP2102N-serial> \
+    --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/console_panic \
+    --capture 10
+```
+
+Expected failure: `the firmware PANICKED and halted — [PANIC] panicked at
+examples/console_panic.rs:71:5: console_panic: deliberate …`. This example
+halts, so re-flash a real image afterwards.

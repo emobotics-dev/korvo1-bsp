@@ -104,6 +104,11 @@ name = "console_flood"
 path = "examples/console_flood.rs"
 required-features = ["ex-ppa"]
 
+[[example]]
+name = "console_panic"
+path = "examples/console_panic.rs"
+required-features = ["ex-ppa"]
+
 [profile.dev]
 opt-level = "s"
 

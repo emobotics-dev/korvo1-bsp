@@ -522,7 +522,30 @@ pub fn console_hole<S: Source>(l: &Listener<S>) -> Option<String> {
 /// Returns the marker line, which carries the panic message and location.
 #[must_use]
 pub fn panic_line<S: Source>(l: &Listener<S>) -> Option<String> {
-    first_marker_line(l, PANIC_MARKER)
+    let hay = String::from_utf8_lossy(l.bytes());
+    let at = hay.find(PANIC_MARKER)?;
+    let mut lines = hay[at..].lines();
+    let first = lines.next().unwrap_or(PANIC_MARKER).trim_end();
+
+    // `on_panic` emits one `writeln!("[PANIC] {info}")`, but a `PanicInfo`
+    // renders as TWO lines — `panicked at <file>:<line>:<col>:` and then the
+    // message. Returning only the first would quote the location and drop the
+    // half a person actually reads, which is what happened on the rig: the
+    // report said `[PANIC] panicked at examples/console_panic.rs:71:5:` and
+    // said nothing about why.
+    //
+    // Keyed on the trailing colon rather than "always take two lines": that
+    // colon is what marks the location line as introducing a message, so a
+    // single-line panic does not swallow whatever unrelated output follows it.
+    if first.ends_with(':')
+        && let Some(msg) = lines.next()
+    {
+        let msg = msg.trim();
+        if !msg.is_empty() {
+            return Some(format!("{first} {msg}"));
+        }
+    }
+    Some(first.trim().to_string())
 }
 
 /// The first line carrying `marker`, trimmed. A shared helper so a hole and a
@@ -707,16 +730,39 @@ mod tests {
     /// That reads as "slow" and sends the next person at the budget; the
     /// panic line is right there in the capture and must be what the run
     /// reports instead.
+    /// The fixture is a **captured** panic, not an invented one, and that
+    /// distinction cost a defect: this test used to use the pre-2021
+    /// single-line spelling (`panicked at 'msg', file:line`) and passed while
+    /// the real thing was mishandled. A modern `PanicInfo` renders as TWO
+    /// lines, so `on_panic`'s single `writeln!` puts the location on one and
+    /// the message on the next — and quoting only the first drops the half
+    /// anybody reads. Read off the rig, 2026-08-30.
     #[test]
     fn a_panic_in_the_capture_is_an_error_naming_the_message() {
         let mut l = Listener::new(Scripted::new(&[&boot(
-            "[PANIC] panicked at 'index out of bounds: len is 4 but index is 9', src/board/display.rs:212\n",
+            "[PANIC] panicked at examples/console_panic.rs:71:5:\n\
+             console_panic: deliberate — if you can read THIS TAIL, the panic flush works\n",
         )]));
         let _ = read_identity(&mut l, Some(BANNER), SHORT);
         let e = no_panic(&l, "during the capture").expect_err("a panic must fail the run");
         assert!(e.contains("PANICKED"), "{e}");
-        assert!(e.contains("index out of bounds"), "must quote the panic message: {e}");
-        assert!(e.contains("display.rs:212"), "must keep the location: {e}");
+        assert!(e.contains("console_panic.rs:71:5"), "must keep the location: {e}");
+        assert!(e.contains("THIS TAIL"), "must quote the message, not just the location: {e}");
+    }
+
+    /// The older single-line shape, and anything else that does not end its
+    /// first line with a colon, must NOT absorb the line after it — otherwise a
+    /// panic report swallows unrelated output that merely followed it.
+    #[test]
+    fn a_single_line_panic_does_not_swallow_the_next_line() {
+        let mut l = Listener::new(Scripted::new(&[&boot(
+            "[PANIC] panicked at 'index out of bounds', src/board/display.rs:212\n\
+             INFO: unrelated line that must stay out of the report\n",
+        )]));
+        let _ = read_identity(&mut l, Some(BANNER), SHORT);
+        let e = no_panic(&l, "during the capture").expect_err("must fail");
+        assert!(e.contains("index out of bounds"), "{e}");
+        assert!(!e.contains("unrelated line"), "must not absorb the following line: {e}");
     }
 
     /// The panic handler flushes and then halts forever, so the message can be
