@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "korvo1-hil"
+version = "0.1.0"
+edition = "2024"
+# Let-chains are used below and stabilised in 1.88. The BSP asks for 1.96, but
+# this crate is a HOST tool with no esp-hal in it, so it states the number it
+# actually needs rather than inheriting one it does not.
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+description = "Hardware-in-the-loop harness for the ESP32-S31-Korvo-1: drive a run, preserve its evidence, judge it"
+repository = "http://forgejo:3000/emobotics/korvo1-bsp"
+keywords = ["esp32s31", "korvo", "hardware-in-the-loop", "testing", "serial"]
+categories = ["development-tools::testing", "embedded"]
+
+# Its own workspace, deliberately, for two reasons.
+#
+# Mechanically: the repo root's `.cargo/config.toml` pins
+# `target = "riscv32imafc-unknown-none-elf"` and `build-std = ["alloc", "core"]`,
+# so a host binary joined to the outer workspace would be cross-compiled to the
+# board. (Cargo merges config by DIRECTORY hierarchy, so excluding it from the
+# workspace is not enough on its own — see `.cargo/config.toml` here.)
+#
+# By intent: nothing about claiming a board, preserving its output and judging a
+# run is specific to this BSP, and this is expected to be usable on its own.
+# Kept self-contained — own manifest, own lock, own cargo config, no path
+# dependency on `korvo1-bsp` — so that stays true.
+[workspace]
+
+# Short, because it is typed at a prompt and written into scripts.
+[[bin]]
+name = "korvo1-hil"
+path = "src/main.rs"
+
+[lints.rust]
+# `deny`, not `forbid`, for exactly one reason, allowed at exactly one site:
+# `serial::set_control_lines` needs `TIOCMGET`/`TIOCMSET`, and there is no safe
+# std API for a tty's modem lines. `forbid` cannot be overridden even locally,
+# so keeping it would mean giving up holding the console across a reset — see
+# `board::Reset::SerialLines` for why that is not an acceptable trade on a board
+# whose console lives on a separate USB-serial chip.
+# Every other module stays unsafe-free, and the one block carries a SAFETY
+# comment naming the invariants it relies on.
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+
+[dependencies]
+# Four dependencies, and the rule for the parsing ones is: **do not hand-roll a
+# commodity.** A config format and a command line are both solved problems;
+# reimplementing either buys nothing and costs a subset that is wrong in ways
+# only a user discovers.
+#
+# `clap` for the command line, so rules like "`--rig` means nothing without
+# `--board`" are attributes the parser enforces and `--help` shows, rather than
+# `if` chains somebody has to remember to write.
+#
+# `serde` + `toml` for `config` — the one part of this crate that parses a file
+# a HUMAN writes. `deny_unknown_fields` is why serde specifically: a config key
+# nobody recognises must be an ERROR, not something silently skipped, or a
+# typo'd key runs with settings its author believed were in effect.
+#
+# The RUN LOGIC stays dependency-free, which is a different claim and still
+# true: text -> numbers -> verdict, so its tests are instant and cannot rot when
+# an unrelated crate bumps a version. Each place there that would otherwise want
+# a dependency states the trade instead: `serial` on `stty`, `flash` on
+# `sha256sum` and `espflash`, `lock` on `/proc`.
+clap = { version = "4.6.5", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.1.4"
+
+# The fourth, and the only one that is not a parsing commodity. Resetting a
+# Korvo-1 means pulsing the console tty's RTS line, and `std` exposes no
+# modem-line control at all. The alternative was `espflash reset`, a subprocess
+# that needs the port to itself — so the harness would have to RELEASE the
+# console across the reset and re-open into a boot already in progress.
+#
+# On this board that trade is worse than on most, and the reason is the
+# hardware: the console is a CP2102N, a SEPARATE CHIP from the ESP32-S31. It
+# does not reset with the SoC, so the descriptor stays valid across a reset and
+# the capture spans it with no gap at all. Giving that up to avoid one
+# dependency would be trading a guarantee for a race.
+#
+# `libc` rather than a serial crate: what is wanted is two ioctls on a
+# descriptor this crate already owns and configures, not a second port
+# abstraction with its own idea of the baud rate.
+libc = "0.2.180"
+
+# Waiting for a USB device to come back is the one condition this crate cannot
+# observe with `std` — see `wait`'s module docs. Only the `espflash` reset route
+# and the post-flash re-attach can reach it (the default route never loses the
+# port), but those paths must not degrade into a poll loop. The de-facto crate
+# for it, with `default-features = false` to leave its optional tokio/futures
+# stream out: what is wanted is the raw fd and a blocking read.
+inotify = { version = "0.11.4", default-features = false }
+
+# NOT probe-rs. `board::Reset::ProbeRs` exists and drives the CLI as a
+# subprocess, but nothing here depends on the crate: measured against 0.32.0 the
+# `probe-rs` LIBRARY carries no Espressif targets at all (they live in
+# `probe-rs-tools`), so `Session::auto_attach("esp32s31", …)` would fail with
+# "chip not found" even where the installed CLI is fine. Revisit when the crate
+# carries the targets.
