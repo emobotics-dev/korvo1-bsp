@@ -50,6 +50,11 @@ async fn main(spawner: Spawner) {
     mem::init_heap(mem::HeapProfile::Default);
     esp_rtos::start(b.system.timer0, b.system.swi0);
 
+    // Taken BEFORE the console exists, because that is the contract — the crumb
+    // is read once per boot and cleared, and doing it here means a fault during
+    // console bring-up itself would still be reported. Logged after `install`,
+    // since logging needs the backend this line precedes.
+    let crumb = console::take_panic_breadcrumb();
     let _console = console::install(
         spawner,
         Config {
@@ -57,6 +62,15 @@ async fn main(spawner: Spawner) {
             filter: "info",
         },
     );
+    // THE line this example exists to produce on its SECOND boot. The first boot
+    // after a flash is clean, panics, and leaves the crumb; the reset after that
+    // reports it. That two-boot dance is the whole point — a `[PANIC]` line only
+    // helps someone who was watching, and this one does not need them to be.
+    if let Some(c) = crumb {
+        log::warn!("{} @ {} (reason {:#010x})", console::markers::PREV_PANIC, c.location, c.reason);
+    } else {
+        log::info!("console_panic: no previous-run breadcrumb — this is a clean boot");
+    }
 
     Timer::after_millis(SETTLE_MS).await;
     log::info!("console_panic: about to panic on purpose");

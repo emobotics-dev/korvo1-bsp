@@ -38,8 +38,8 @@
 //!
 //! A panicked board goes **quiet**, which every wait here reports as a deadline
 //! — sending the next reader at the budget instead of at the panic. The BSP's
-//! handler flushes synchronously before halting, so the message does reach the
-//! wire ([`board::PANIC_MARKER`]) and [`board::no_panic`] turns it into the
+//! handler flushes synchronously before resetting, so the message does reach
+//! the wire ([`board::PANIC_MARKER`]) and [`board::no_panic`] turns it into the
 //! failure it is.
 //!
 //! ## Module boundaries

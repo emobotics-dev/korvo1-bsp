@@ -52,7 +52,7 @@ pub const QUIET_FOR: Duration = Duration::from_millis(150);
 /// saying so.
 pub const QUIESCE_BUDGET: Duration = Duration::from_secs(3);
 
-/// What `korvo1-bsp`'s panic handler writes before halting.
+/// What `korvo1-bsp`'s panic handler writes before resetting.
 ///
 /// `korvo1_bsp::io::console::on_panic` formats `[PANIC] {info}` into the ring
 /// and then flushes it **synchronously**, going around the executor and, if the
@@ -513,7 +513,7 @@ pub fn console_hole<S: Source>(l: &Listener<S>) -> Option<String> {
 /// Did the firmware panic during this capture?
 ///
 /// `korvo1_bsp::io::console::on_panic` writes [`PANIC_MARKER`] and flushes
-/// synchronously before halting forever, so unlike most last words this one
+/// synchronously before resetting, so unlike most last words this one
 /// reliably reaches the wire. A panicked board still *looks* alive to a capture
 /// — it simply stops saying anything new — so without this a run that died
 /// would be reported as a timeout, sending the next reader at the budget
@@ -590,9 +590,12 @@ pub fn no_panic<S: Source>(l: &Listener<S>, what: &str) -> Result<(), String> {
     match panic_line(l) {
         None => Ok(()),
         Some(line) => Err(format!(
-            "{what}: the firmware PANICKED and halted — {line}\n\
-             The board stops producing output at this point, so anything waited for afterwards \
-             would have been reported as a timeout. Nothing may be concluded from this run."
+            "{what}: the firmware PANICKED — {line}\n\
+             `on_panic` flushes and then resets, so what follows in the capture is a NEW boot, \
+             not the run that was being measured: anything matched after this point may belong \
+             to a different one. Nothing may be concluded from this run.\n\
+             If the same fault repeats, the next boot also carries a [prev-panic] line naming \
+             the site and a digest of the message."
         )),
     }
 }
@@ -726,7 +729,7 @@ mod tests {
         assert_eq!(no_holes(&l, "board X"), Ok(()));
     }
 
-    /// A panicked board goes quiet, so every later wait reports a deadline.
+    /// A panicked board RESETS, so what follows belongs to a different boot.
     /// That reads as "slow" and sends the next person at the budget; the
     /// panic line is right there in the capture and must be what the run
     /// reports instead.
@@ -765,7 +768,7 @@ mod tests {
         assert!(!e.contains("unrelated line"), "must not absorb the following line: {e}");
     }
 
-    /// The panic handler flushes and then halts forever, so the message can be
+    /// The panic handler flushes and then resets, so the message can be
     /// the last thing on the wire with no trailing newline. Scanning `lines()`
     /// would still find it, but scanning raw bytes is what guarantees it.
     #[test]

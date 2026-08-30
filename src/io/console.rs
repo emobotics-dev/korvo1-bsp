@@ -436,6 +436,20 @@ pub fn install(spawner: embassy_executor::Spawner, cfg: Config) -> Console {
 /// and the board went silent. A panic and a hang looked identical from the
 /// console, and both looked like a dead board.
 pub fn on_panic(info: &core::panic::PanicInfo) -> ! {
+    // The breadcrumb FIRST, before anything that needs a working transport.
+    // The print below is best-effort — it needs a console that is up, wired and
+    // being watched — whereas the crumb only needs RTC RAM, so a fault during
+    // early bring-up or with nobody attached is still reported on the next
+    // boot. Ordering it after the flush would make the durable record depend on
+    // the fragile one.
+    //
+    // A short `String` here rather than the ring: this is the digest input, and
+    // it only has to identify the fault, not carry it. The ring still gets the
+    // full message immediately below.
+    let mut digest_src: String<160> = String::new();
+    let _ = write!(digest_src, "{info}");
+    write_panic_crumb(info, digest_src.as_str());
+
     // Straight into the ring, not via a fixed `String`. A panic message is
     // exactly the case where the tail matters -- an exception carries its name
     // and PC at the end -- and formatting through a 160-byte buffer silently
@@ -445,7 +459,55 @@ pub fn on_panic(info: &core::panic::PanicInfo) -> ! {
     // not run again and nothing can be stalled or torn by taking the
     // transmitter here.
     unsafe { flush_blocking() };
-    loop {
+
+    // Wait for the transmitter to actually empty before resetting. The flush
+    // above hands bytes to the UART; at 115200 a full 128-byte FIFO is ~11 ms
+    // still in flight, and resetting into that truncates exactly the tail this
+    // handler goes out of its way to preserve. Bounded, because a wedged
+    // transmitter must not turn a panic into a hang.
+    #[cfg(feature = "console-serial")]
+    wait_for_tx_idle();
+
+    // Reset rather than spin, and this is a deliberate behaviour change.
+    //
+    // Halting leaves the fault visible only to whoever was already watching the
+    // console. Everyone else finds a board that is simply silent — and the
+    // breadcrumb written above cannot help them either, because the only way to
+    // revive a halted board is an external `EN` pulse or a power cycle, and both
+    // are POWERON resets that clear LP SRAM. Measured on the rig: after an `EN`
+    // reset the crumb is gone and the next boot reports a clean start. So with a
+    // spin loop, `markers::PREV_PANIC` can never be emitted — which is how it
+    // came to be declared and never used.
+    //
+    // A software reset keeps the RTC domain powered, so the crumb survives and
+    // the next boot reports it. Nothing is lost: the `[PANIC]` line has already
+    // gone out in full, and the fault is now reported TWICE — once live, once
+    // durably.
+    //
+    // The cost is that firmware which panics on every boot reboots on every
+    // boot instead of sitting still. That is visible and self-describing (each
+    // cycle prints both lines) rather than a silent wedge, and a board in a
+    // loop can still be flashed: `espflash` drives the ROM downloader over
+    // DTR/RTS regardless of what the application is doing.
+    esp_hal::system::software_reset()
+}
+
+/// Spin until UART0's transmit FIFO has drained, or a bounded number of tries.
+///
+/// Only for the panic path, and only because a reset follows it. `Ok(())` is not
+/// reported: there is nothing a caller could do differently, and a transmitter
+/// that never empties must not stop the reset from happening.
+#[cfg(feature = "console-serial")]
+fn wait_for_tx_idle() {
+    // SAFETY: the console owns UART0 for the life of the program, and this runs
+    // only on the terminal panic path.
+    let uart = unsafe { &*esp32s31::UART0::PTR };
+    // ~128 bytes at 115200 is about 11 ms; this ceiling is far past that and is
+    // reached only by a transmitter that is not moving at all.
+    for _ in 0..1_000_000u32 {
+        if uart.status().read().txfifo_cnt().bits() == 0 {
+            return;
+        }
         core::hint::spin_loop();
     }
 }
@@ -453,13 +515,114 @@ pub fn on_panic(info: &core::panic::PanicInfo) -> ! {
 /// Compatibility no-op (m5stack-core has the same).
 pub fn enable_async() {}
 
-/// Previous-run panic breadcrumb — Korvo has no RTC breadcrumb yet.
-pub fn take_panic_breadcrumb() -> Option<PanicCrumb> {
-    None
-}
+// ---- RTC-persistent panic breadcrumb ----
+//
+// Why this exists at all, given `on_panic` already prints `[PANIC] …`: that
+// print needs a console. It is best-effort and it is gone the moment the
+// transport is not up yet, not wired, or not being watched — which is exactly
+// the case for a fault during early bring-up, or one that happens while nobody
+// is attached. The breadcrumb survives the reset instead and is reported on the
+// NEXT boot, when a console certainly exists.
+//
+// `markers::PREV_PANIC` was declared for this and nothing ever emitted it,
+// because `take_panic_breadcrumb` returned `None` unconditionally. A marker the
+// harness greps for that firmware never writes is a check that cannot fire.
 
-/// Placeholder until an RTC breadcrumb is wired.
+/// Marks a written crumb, distinguishing a real breadcrumb from uninitialised
+/// RTC RAM after a cold boot or power cycle.
+const CRUMB_MAGIC: u32 = 0x6B31_C0DE;
+
+// Word layout in the RTC-fast persistent array.
+const CRUMB_MAGIC_IDX: usize = 0;
+const CRUMB_REASON_IDX: usize = 1;
+const CRUMB_FILE_PTR_IDX: usize = 2;
+const CRUMB_FILE_LEN_IDX: usize = 3;
+
+/// Breadcrumb in RTC-fast RAM as `[magic, reason, file_ptr, file_len]`.
+///
+/// `#[ram(unstable(rtc_fast, persistent))]` puts it in LP SRAM and keeps it out
+/// of the data-init that runs on a warm reset, which is the whole point: the
+/// value has to outlive the reset that follows the panic. The S31 has that
+/// region — `esp32s31/memory.x` defines `RTC_FAST` at `0x2E000000` (32 KB, "LP
+/// SRAM, persists over deep sleep") and `esp32s31.x` includes `rtc_fast.x`.
+///
+/// A `[u32; 4]` rather than a struct because esp-hal's persistent section
+/// requires `Persistable`, implemented for primitive arrays. `usize` is 32-bit
+/// here, so a `.rodata` `&str` pointer and its length each fit a `u32`. The
+/// pointer is safe to reconstruct because a crumb only survives a **warm** reset
+/// of the **same** image — a new image re-initialises the region's magic check
+/// by not matching it.
+#[esp_hal::ram(unstable(rtc_fast, persistent))]
+static mut PANIC_CRUMB: [u32; 4] = [0; 4];
+
+/// A panic breadcrumb recovered from the previous run: `location` is the panic
+/// site's file, `reason` a 32-bit digest of the message.
+///
+/// A digest rather than the message itself because the message is built at
+/// runtime and does not live in `.rodata`, so there is no pointer that stays
+/// valid across the reset. The digest is enough to answer "is this the same
+/// fault as last time?", which is what a repeated crash needs.
 pub struct PanicCrumb {
     pub location: &'static str,
     pub reason: u32,
+}
+
+/// FNV-1a 32-bit digest of the panic message.
+fn reason_digest(s: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for &b in s.as_bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// Record the breadcrumb before halting. Called by [`on_panic`].
+fn write_panic_crumb(info: &core::panic::PanicInfo<'_>, msg: &str) {
+    let (file_ptr, file_len) =
+        info.location().map_or((0, 0), |l| (l.file().as_ptr() as usize, l.file().len()));
+    let mut crumb = [0u32; 4];
+    crumb[CRUMB_MAGIC_IDX] = CRUMB_MAGIC;
+    crumb[CRUMB_REASON_IDX] = reason_digest(msg);
+    crumb[CRUMB_FILE_PTR_IDX] = file_ptr as u32;
+    crumb[CRUMB_FILE_LEN_IDX] = file_len as u32;
+    // Taking the raw pointer needs no `unsafe` in edition 2024; writing through
+    // it does, so the block covers exactly the operation that earns it.
+    let ptr = &raw mut PANIC_CRUMB;
+    // SAFETY: the panic path is single-threaded and terminal — nothing else
+    // runs again in this boot. The only other access is `take_panic_breadcrumb`,
+    // at boot before any task is spawned. `ptr` is derived from a `static`, so
+    // it is aligned, non-null and valid for the whole program.
+    unsafe { ptr.write(crumb) };
+}
+
+/// Read and clear the previous run's panic breadcrumb, if any.
+///
+/// Call **once** at boot, before [`install`], and log the result behind
+/// [`markers::PREV_PANIC`] — that read-back is the whole contract. Returns
+/// `None` on a clean boot, and on every call after the first, so a fault is
+/// reported exactly once rather than on every boot until it is power-cycled
+/// away.
+pub fn take_panic_breadcrumb() -> Option<PanicCrumb> {
+    // SAFETY: called once at boot before any task runs, so there is no
+    // concurrent access; the pointer is to a `static` that is always valid.
+    unsafe {
+        let ptr = &raw mut PANIC_CRUMB;
+        let c = ptr.read();
+        if c[CRUMB_MAGIC_IDX] != CRUMB_MAGIC {
+            return None;
+        }
+        // Cleared in place, so the crumb is reported exactly once.
+        (*ptr)[CRUMB_MAGIC_IDX] = 0;
+        let file_ptr = c[CRUMB_FILE_PTR_IDX] as usize;
+        let location = if file_ptr == 0 {
+            "?"
+        } else {
+            core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+                file_ptr as *const u8,
+                c[CRUMB_FILE_LEN_IDX] as usize,
+            ))
+        };
+        Some(PanicCrumb { location, reason: c[CRUMB_REASON_IDX] })
+    }
 }
