@@ -68,6 +68,21 @@ jobs:
               --example "$ex" --features ex-ppa
           done
 
+      # `identity` did not compile at all until `korvo1-bsp-build` existed to
+      # emit KORVO1_BSP_BUILD_MARK, and nothing would have noticed: no build in
+      # this repo turned it on. This is that build. It also exercises the
+      # 31-byte const assertion in `app_desc!()` against the longest binary
+      # name here, which is where an over-wide hash would surface.
+      - name: Build with the identity feature
+        run: cargo +nightly -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --example console_flood --features ex-ppa,identity
+
+      - name: Test korvo1-bsp-build
+        working-directory: korvo1-bsp-build
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
   # The HIL harness is a HOST tool: std, x86_64, no esp-hal in it. It has its own
   # workspace and its own .cargo/config.toml naming the host target, precisely so
   # the repo root's RISC-V settings do not cross-compile it to the board — so it
