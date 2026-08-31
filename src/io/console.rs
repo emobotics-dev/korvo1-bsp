@@ -190,8 +190,16 @@ impl core::fmt::Write for RingWriter {
 struct Logger;
 
 impl Log for Logger {
-    fn enabled(&self, _metadata: &Metadata) -> bool {
-        true
+    fn enabled(&self, meta: &Metadata) -> bool {
+        use core::sync::atomic::Ordering::Relaxed;
+        // Fast path, and the only one production takes.
+        if meta.level() <= level_from_u8(DEFAULT_LEVEL.load(Relaxed)) {
+            return true;
+        }
+        if !HAS_DIRECTIVES.load(Relaxed) {
+            return false;
+        }
+        meta.level() <= filter_for(meta.target())
     }
 
     fn log(&self, record: &Record) {
@@ -211,17 +219,109 @@ static LOGGER: Logger = Logger;
 
 /// Register the `log` backend. Safe to call before the drain task exists —
 /// lines accumulate in the ring.
-pub fn init(filter: &str) {
-    let level = match filter {
-        "error" => LevelFilter::Error,
-        "warn" => LevelFilter::Warn,
-        "debug" => LevelFilter::Debug,
-        "trace" => LevelFilter::Trace,
-        _ => LevelFilter::Info,
-    };
+///
+/// `spec` is `env_logger`-style: a bare level plus optional `target=level`
+/// directives, longest prefix wins — `info,oxicharge_hlc=debug`. Filtering was
+/// whole-binary before, so raising it to see one module also unmuted
+/// `esp-rtos`'s per-task-switch tracing, which overruns the ring.
+pub fn init(spec: &'static str) {
+    use core::sync::atomic::Ordering::Relaxed;
+    SPEC_LEN.store(spec.len(), Relaxed);
+    SPEC_PTR.store(spec.as_ptr() as usize, Relaxed);
+
+    let mut default = LevelFilter::Info;
+    let mut directives = false;
+    let mut max = LevelFilter::Info;
+    for directive in spec.split(',') {
+        match directive.split_once('=') {
+            None => default = level_of(directive.trim()).unwrap_or(default),
+            Some(_) => directives = true,
+        }
+        let level = directive.split_once('=').map_or(directive, |(_, l)| l);
+        if let Some(l) = level_of(level.trim())
+            && l > max
+        {
+            max = l;
+        }
+    }
+    DEFAULT_LEVEL.store(default as u8, Relaxed);
+    HAS_DIRECTIVES.store(directives, Relaxed);
+
     let _ = log::set_logger(&LOGGER);
-    log::set_max_level(level);
+    // Global gate = the loudest level any directive asks for; per-target
+    // narrowing happens in `enabled`.
+    log::set_max_level(max);
     let _ = Level::Error;
+}
+
+/// Written once in [`init`] before any task logs; reads are relaxed and see
+/// either null (pre-init, treated as `info`) or the final value.
+static SPEC_PTR: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static SPEC_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// Level of the spec's bare directive, answered without touching the string.
+static DEFAULT_LEVEL: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(3);
+/// Whether any `target=level` directive exists. With none (production
+/// `"info"`), `enabled` is one relaxed load and a compare.
+static HAS_DIRECTIVES: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn spec() -> &'static str {
+    use core::sync::atomic::Ordering::Relaxed;
+    let ptr = SPEC_PTR.load(Relaxed) as *const u8;
+    if ptr.is_null() {
+        return "info";
+    }
+    // SAFETY: written once in `init` from a `&'static str`; never mutated.
+    unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(ptr, SPEC_LEN.load(Relaxed))) }
+}
+
+fn level_from_u8(v: u8) -> LevelFilter {
+    match v {
+        0 => LevelFilter::Off,
+        1 => LevelFilter::Error,
+        2 => LevelFilter::Warn,
+        3 => LevelFilter::Info,
+        4 => LevelFilter::Debug,
+        _ => LevelFilter::Trace,
+    }
+}
+
+fn level_of(s: &str) -> Option<LevelFilter> {
+    match s.as_bytes() {
+        b"off" => Some(LevelFilter::Off),
+        b"error" => Some(LevelFilter::Error),
+        b"warn" => Some(LevelFilter::Warn),
+        b"info" => Some(LevelFilter::Info),
+        b"debug" => Some(LevelFilter::Debug),
+        b"trace" => Some(LevelFilter::Trace),
+        _ => None,
+    }
+}
+
+/// Longest matching `target=level` prefix wins; the bare directive is the
+/// fallback.
+fn filter_for(target: &str) -> LevelFilter {
+    let mut best = LevelFilter::Info;
+    let mut best_len = 0;
+    for directive in spec().split(',') {
+        match directive.split_once('=') {
+            None => {
+                if best_len == 0 {
+                    best = level_of(directive.trim()).unwrap_or(LevelFilter::Info);
+                }
+            }
+            Some((prefix, level)) => {
+                let prefix = prefix.trim();
+                if target.starts_with(prefix)
+                    && prefix.len() > best_len
+                    && let Some(l) = level_of(level.trim())
+                {
+                    best = l;
+                    best_len = prefix.len();
+                }
+            }
+        }
+    }
+    best
 }
 
 #[cfg(feature = "console-serial")]
