@@ -100,6 +100,11 @@ static RING: BlockingMutex<CriticalSectionRawMutex, RefCell<Ring>> = BlockingMut
 
 const RING_CAP: usize = 4096;
 
+/// Longest single record. 160 truncated the EVCC's `oxitls perf:` line
+/// mid-field, which is the one line the HIL harness parses; `m5stack-core`
+/// uses the same 352.
+const LINE_CAP: usize = 352;
+
 struct Ring {
     buf: [u8; RING_CAP],
     head: usize,
@@ -206,8 +211,15 @@ impl Log for Logger {
         if !self.enabled(record.metadata()) {
             return;
         }
-        let mut line: String<160> = String::new();
-        let _ = writeln!(line, "{}: {}", record.level(), record.args());
+        // Format WITHOUT the newline, then guarantee termination: at 160 bytes
+        // `writeln!` dropped the `\n` first, so an over-long record merged into
+        // the next one. `m5stack-core` states the same rule.
+        let mut line: String<LINE_CAP> = String::new();
+        let _ = write!(line, "{}: {}", record.level(), record.args());
+        while line.len() + 1 > LINE_CAP {
+            let _ = line.pop();
+        }
+        let _ = line.push('\n');
         RING.lock(|r| r.borrow_mut().push(line.as_bytes()));
         DRAIN.signal(());
     }
