@@ -27,6 +27,15 @@ app-desc = ["dep:esp-bootloader-esp-idf"]
 identity = ["app-desc"]
 # Global-heap ownership (`mem`).
 heap = ["dep:esp-alloc", "dep:allocator-api2", "app-desc"]
+# Board health reporting (`monitor`): scheduling latency, heap regions and
+# per-thread stack high-water. Needs the scheduler (thread stacks) and the heap.
+monitor = ["heap", "esp-alloc/internal-heap-stats"]
+
+# Time every executor poll exactly and name the task, via embassy-executor's
+# trace hooks. The sampling probe cannot carry a sub-millisecond bar: it sees a
+# block only when one overlaps its deadline, and reports only the part after it.
+exec-trace = ["monitor", "embassy-executor/trace"]
+
 # External PSRAM heap support. Implies `heap`.
 psram = ["heap"]
 

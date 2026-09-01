@@ -2,8 +2,8 @@
 //! Overrun the console ring on purpose, so the loss marker can be *observed*
 //! rather than reasoned about.
 //!
-//! `io::console`'s ring overwrites its OLDEST bytes, which are the earliest of a
-//! boot — the identity line among them. `korvo1-hil` refuses to draw any
+//! `io::console`'s ring overwrites its OLDEST bytes, which are the earliest of
+//! a boot — the identity line among them. `korvo1-hil` refuses to draw any
 //! conclusion from a capture containing [`markers::DROP`], because an unmarked
 //! overrun is indistinguishable from an image built without `app_desc!()` and
 //! gets "fixed" by a re-flash nobody needed.
@@ -15,8 +15,8 @@
 //!
 //! So this forces one **deterministically**, by turning the knob up rather than
 //! down. The drain is a task on this executor, so logging in a tight loop with
-//! no `.await` starves it: nothing leaves the ring until the loop ends. Log more
-//! than `RING_CAP` and the overrun is arithmetic, not luck.
+//! no `.await` starves it: nothing leaves the ring until the loop ends. Log
+//! more than `RING_CAP` and the overrun is arithmetic, not luck.
 //!
 //! ```sh
 //! cargo build --release --example console_flood --features ex-ppa
