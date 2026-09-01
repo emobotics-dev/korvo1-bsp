@@ -36,6 +36,9 @@ pub mod driver;
 pub mod io;
 #[cfg(feature = "heap")]
 pub mod mem;
+/// Board health: scheduling latency, heap regions, thread stacks.
+#[cfg(feature = "monitor")]
+pub mod monitor;
 #[cfg(feature = "heap")]
 pub use {esp_alloc, esp_hal};
 

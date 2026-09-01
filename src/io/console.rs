@@ -32,13 +32,13 @@ pub mod markers {
     /// The ring overwrites its **oldest** bytes, which are the earliest of the
     /// boot — [`IDENTITY`] among them. So an unmarked overrun is
     /// indistinguishable from an image that carries no identity at all, and the
-    /// only symptom is a re-flash nobody needed. `korvo1-hil` treats this marker
-    /// as a veto on every conclusion drawn from the capture, which it can only
-    /// do if the loss is announced.
+    /// only symptom is a re-flash nobody needed. `korvo1-hil` treats this
+    /// marker as a veto on every conclusion drawn from the capture, which
+    /// it can only do if the loss is announced.
     ///
-    /// Written **straight to the UART, never through the ring**: a marker in the
-    /// ring is itself overwritable, and a sustained overrun would destroy
-    /// exactly the marker reporting it.
+    /// Written **straight to the UART, never through the ring**: a marker in
+    /// the ring is itself overwritable, and a sustained overrun would
+    /// destroy exactly the marker reporting it.
     pub const DROP: &str = "[CONSOLE-DROP";
 }
 
@@ -142,9 +142,9 @@ impl Ring {
 
     /// How many bytes were lost, clearing the count.
     ///
-    /// Read-and-clear so each loss is reported once: a drainer that reported the
-    /// same running total every time would turn one overrun into a marker on
-    /// every line thereafter.
+    /// Read-and-clear so each loss is reported once: a drainer that reported
+    /// the same running total every time would turn one overrun into a
+    /// marker on every line thereafter.
     #[cfg(feature = "console-serial")]
     fn take_dropped(&mut self) -> usize {
         core::mem::replace(&mut self.dropped, 0)
@@ -165,8 +165,8 @@ impl Ring {
 /// The loss marker for `n` discarded bytes, ready to go straight to the UART.
 ///
 /// Returned rather than written here so each drain emits it through whichever
-/// transmitter it holds — the async task has the driver, the panic path may only
-/// have the FIFO — without this needing to know which.
+/// transmitter it holds — the async task has the driver, the panic path may
+/// only have the FIFO — without this needing to know which.
 ///
 /// The width is bounded by `usize::MAX` on this 32-bit target: the longest
 /// possible line is `[CONSOLE-DROP 4294967295B]\n`, 27 bytes.
@@ -606,9 +606,9 @@ pub fn on_panic(info: &core::panic::PanicInfo) -> ! {
 
 /// Spin until UART0's transmit FIFO has drained, or a bounded number of tries.
 ///
-/// Only for the panic path, and only because a reset follows it. `Ok(())` is not
-/// reported: there is nothing a caller could do differently, and a transmitter
-/// that never empties must not stop the reset from happening.
+/// Only for the panic path, and only because a reset follows it. `Ok(())` is
+/// not reported: there is nothing a caller could do differently, and a
+/// transmitter that never empties must not stop the reset from happening.
 #[cfg(feature = "console-serial")]
 fn wait_for_tx_idle() {
     // SAFETY: the console owns UART0 for the life of the program, and this runs
@@ -661,9 +661,9 @@ const CRUMB_FILE_LEN_IDX: usize = 3;
 /// A `[u32; 4]` rather than a struct because esp-hal's persistent section
 /// requires `Persistable`, implemented for primitive arrays. `usize` is 32-bit
 /// here, so a `.rodata` `&str` pointer and its length each fit a `u32`. The
-/// pointer is safe to reconstruct because a crumb only survives a **warm** reset
-/// of the **same** image — a new image re-initialises the region's magic check
-/// by not matching it.
+/// pointer is safe to reconstruct because a crumb only survives a **warm**
+/// reset of the **same** image — a new image re-initialises the region's magic
+/// check by not matching it.
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static mut PANIC_CRUMB: [u32; 4] = [0; 4];
 
@@ -691,8 +691,7 @@ fn reason_digest(s: &str) -> u32 {
 
 /// Record the breadcrumb before halting. Called by [`on_panic`].
 fn write_panic_crumb(info: &core::panic::PanicInfo<'_>, msg: &str) {
-    let (file_ptr, file_len) =
-        info.location().map_or((0, 0), |l| (l.file().as_ptr() as usize, l.file().len()));
+    let (file_ptr, file_len) = info.location().map_or((0, 0), |l| (l.file().as_ptr() as usize, l.file().len()));
     let mut crumb = [0u32; 4];
     crumb[CRUMB_MAGIC_IDX] = CRUMB_MAGIC;
     crumb[CRUMB_REASON_IDX] = reason_digest(msg);

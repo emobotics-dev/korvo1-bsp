@@ -2,11 +2,12 @@
 //! Panic on purpose, so the panic path can be *observed* rather than assumed.
 //!
 //! The sibling of [`console_flood`](../console_flood.rs), for the other marker
-//! `korvo1-hil` depends on. A panicked board goes **quiet**, which every wait in
-//! the harness would otherwise report as a deadline — sending the next reader at
-//! the budget instead of at the panic. `korvo1_bsp::io::console::on_panic`
-//! prevents that by flushing the ring **synchronously** before halting, so
-//! `[PANIC] …` reaches the wire from a board that is already dead.
+//! `korvo1-hil` depends on. A panicked board goes **quiet**, which every wait
+//! in the harness would otherwise report as a deadline — sending the next
+//! reader at the budget instead of at the panic.
+//! `korvo1_bsp::io::console::on_panic` prevents that by flushing the ring
+//! **synchronously** before halting, so `[PANIC] …` reaches the wire from a
+//! board that is already dead.
 //!
 //! That flush is the fragile part and the reason this exists. It runs only when
 //! things have already gone wrong, so it is never exercised by a healthy boot —
