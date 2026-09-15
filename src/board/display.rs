@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! 800×480 RGB565 panel on LCD_CAM + AXI DMA.
 //!
-//! esp-hal 1.2.0-rc.0 does not yet expose LCD_CAM on ESP32-S31
+//! esp-hal 1.2 (the fork's `local-1.2`) does not yet expose LCD_CAM on ESP32-S31
 //! (`rgb_display` is `not_supported`). This module talks to the PAC
 //! (`LCD_CAM`, `AXI_DMA`, `HP_SYS_CLKRST`) until the HAL grows the driver.
 //!
