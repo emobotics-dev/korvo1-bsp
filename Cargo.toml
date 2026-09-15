@@ -61,7 +61,7 @@ ex-ppa = [
 
 [dependencies]
 esp-alloc           = { version = "0.11.0", optional = true, features = ["esp32s31"] }
-esp-hal             = { version = "1.2.0-rc.0", features = ["esp32s31", "unstable"] }
+esp-hal             = { version = "1.2", features = ["esp32s31", "unstable"] }
 esp-bootloader-esp-idf = { version = "0.6.0", optional = true, features = ["esp32s31"] }
 esp-rtos            = { version = "0.4.0", optional = true, features = ["embassy", "esp32s31"] }
 esp-rom-sys         = { version = "0.1.5", features = ["esp32s31"] }
@@ -106,9 +106,10 @@ esp-backtrace        = { version = "0.20.0", features = ["esp32s31", "println"] 
 esp-println          = { version = "0.18.0", features = ["esp32s31", "log-04", "uart"], default-features = false }
 esp-rtos             = { version = "0.4.0", features = ["embassy", "esp32s31", "esp-radio"] }
 esp-radio-rtos-driver = { version = "0.4.0" }
-# Forgejo oxivgl. ScanOut + `rtos-sem`. oxivgl-sys is a path dep inside
-# that git tree — do not resolve it from crates.io or the halves drift.
-oxivgl = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "97a5d854f91dce0c00e0f8224cb6cc45c3b48922", features = ["log-04", "rtos-sem"] }
+# oxivgl 0.9.2 from crates.io, the release on the esp-hal 1.2 stack: ScanOut +
+# `rtos-sem`. Exact, because `oxivgl-sys` (`links = "lv"`) must be the one this
+# version names; both halves come from the registry, so they cannot drift.
+oxivgl = { version = "=0.9.2", features = ["log-04", "rtos-sem"] }
 
 [[example]]
 name = "lvgl_input"
@@ -160,13 +161,19 @@ overflow-checks = true
 # application picks its own esp-hal. The version requirements above stay stock
 # crates.io so the crate remains publishable.
 [patch.crates-io]
-esp-hal                = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
-esp-alloc              = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
-esp-rtos               = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
-esp-rom-sys            = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
-esp-sync               = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
-esp-bootloader-esp-idf = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
-esp-metadata-generated = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
-esp-riscv-rt           = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
-esp-radio-rtos-driver  = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "feature/esp32s31-radio" }
+esp-hal                = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
+esp-alloc              = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
+esp-rtos               = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
+esp-rom-sys            = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
+esp-sync               = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
+esp-bootloader-esp-idf = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
+esp-metadata-generated = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
+esp-riscv-rt           = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
+esp-radio-rtos-driver  = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
 esp32s31               = { git = "https://github.com/emobotics-dev/esp-pacs.git", branch = "feature/esp32s31-radio-interrupts" }
+# oxivgl 0.9.2 cannot build its benchmark demo on `LV_STDLIB_CLIB`, which this
+# crate's examples use (E0428/E0425 in `oxivgl::demo`). Both halves pinned to the
+# head of the oxivgl PR that fixes it, one rev for `links = "lv"`; drop this once
+# a release carries the fix.
+oxivgl                 = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "72c0ba8e2bdd4d108b0bf2290b04f221b2d62738" }
+oxivgl-sys             = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "72c0ba8e2bdd4d108b0bf2290b04f221b2d62738" }
