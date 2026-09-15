@@ -31,13 +31,12 @@ render thread prio 1
 
 See `examples/rgb_scanout.rs` and `docs/lvgl-render-pipeline.md`.
 
-esp-hal 1.2.0-rc.0 does not yet expose LCD_CAM on S31 (`rgb_display` is
-`not_supported`). `board::display` talks to the PAC until the HAL grows that
+esp-hal 1.2 (the fork's `local-1.2`) does not yet expose LCD_CAM on S31
+(`rgb_display` is `not_supported`). `board::display` talks to the PAC until the HAL grows that
 driver.
 
-LVGL is [`oxivgl`](http://forgejo:3000/emobotics/oxivgl) (git-pinned; RISC-V ESP
-support is on `feature/s31-bringup` until it lands on `master`). Scan-out
-comes in via `rtos-sem`.
+LVGL is [`oxivgl`](http://forgejo:3000/emobotics/oxivgl) 0.9.2 from crates.io,
+the release on the esp-hal 1.2 stack. Scan-out comes in via `rtos-sem`.
 
 ## Build
 
