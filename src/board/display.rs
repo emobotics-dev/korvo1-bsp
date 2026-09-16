@@ -144,6 +144,10 @@ static FB1: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
 /// Scan-out FIFO underruns since boot. A non-zero count means the memory path
 /// cannot feed the pixel clock, which walks the image sideways.
 static UNDERRUNS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Set by the underrun interrupt, acted on at the next frame boundary.
+static NEED_RESTART: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Scan restarts since boot: how often an underrun's phase shift was undone.
+static RESTARTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static VBLANK_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 static VBLANK_CTX: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -268,6 +272,12 @@ impl RgbPanel {
         UNDERRUNS.load(Ordering::Relaxed)
     }
 
+    /// Scan restarts since boot, one per underrun the next frame boundary
+    /// undid. Without them the picture keeps whatever phase the underrun left.
+    pub fn restarts(&self) -> u32 {
+        RESTARTS.load(Ordering::Relaxed)
+    }
+
     /// ISR calls `hook(ctx)` after a queued present is scanned. `hook` must be
     /// ISR-safe (typically an RTOS semaphore give).
     pub fn set_vblank_hook(&self, hook: fn(*mut ()), ctx: *mut ()) {
@@ -329,6 +339,22 @@ unsafe fn start_axi_dma(ring: *mut DmaDesc) {
     axi.extr_mem_start_addr().write(|w| unsafe { w.access_extr_mem_start_addr().bits(0x4000_0000) });
     axi.extr_mem_end_addr().write(|w| unsafe { w.access_extr_mem_end_addr().bits(0x53FF_FFFF) });
 
+    unsafe { start_scan(ring) };
+}
+
+/// Reset the LCD FIFO and the scan channel and start the channel at `ring`'s
+/// first descriptor: ESP-IDF's `lcd_rgb_panel_start_transmission`, which is both
+/// the first start and the restart after an underrun.
+///
+/// # Safety
+///
+/// `ring` must be a filled descriptor ring that lives for the program.
+unsafe fn start_scan(ring: *mut DmaDesc) {
+    let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
+    let axi = unsafe { &*esp32s31::AXI_DMA::PTR };
+    lcd.lcd_misc().modify(|_, w| w.lcd_afifo_reset().set_bit());
+    lcd.lcd_misc().modify(|_, w| w.lcd_afifo_reset().clear_bit());
+
     let ch = axi.out_ch(0);
     ch.out_conf0().modify(|_, w| w.out_rst().set_bit());
     ch.out_conf0().modify(|_, w| w.out_rst().clear_bit());
@@ -345,6 +371,8 @@ unsafe fn start_axi_dma(ring: *mut DmaDesc) {
     });
     ch.out_link2().write(|w| unsafe { w.outlink_addr().bits(ring as u32) });
     ch.out_link1().modify(|_, w| w.outlink_start().set_bit());
+    // ESP-IDF waits for the first bytes to reach the FIFO before starting the LCD.
+    esp_hal::delay::Delay::new().delay_micros(1);
 }
 
 /// Route the running scan into `ring` at the next frame boundary.
@@ -383,9 +411,23 @@ extern "C" fn lcd_vsync_irq() {
     let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
     if lcd.lc_dma_int_raw().read().lcd_underrun_int_raw().bit_is_set() {
         UNDERRUNS.fetch_add(1, Ordering::Relaxed);
+        // The bytes the FIFO ran dry of are gone, so the stream is now that many
+        // pixels out of step with the sync counters and stays there. Restart the
+        // scan at a frame boundary, as ESP-IDF's RGB panel does.
+        NEED_RESTART.store(true, Ordering::Relaxed);
         lcd.lc_dma_int_clr().write(|w| w.lcd_underrun_int_clr().set_bit());
     }
     lcd.lc_dma_int_clr().write(|w| w.lcd_vsync_int_clr().set_bit());
+
+    if NEED_RESTART.swap(false, Ordering::Relaxed) {
+        let ring = CURRENT_RING.load(Ordering::Acquire);
+        if !ring.is_null() {
+            // SAFETY: the rings live for the program, and the scan is between frames.
+            unsafe { start_scan(ring) };
+            lcd.lcd_user().modify(|_, w| w.lcd_start().set_bit());
+            RESTARTS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     // The hand-over was programmed in `present`, so by this frame boundary the
     // new ring is the one being scanned: retire it and report at full rate.
@@ -449,8 +491,12 @@ fn enable_lcd_clocks() {
 fn configure_lcd_cam() {
     let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
     unsafe {
+        // Pulsed, as ESP-IDF's `lcd_ll_reset` and `lcd_ll_fifo_reset` do: these
+        // are plain R/W bits here, and left set they hold the block in reset.
         lcd.lcd_user().modify(|_, w| w.lcd_reset().set_bit());
+        lcd.lcd_user().modify(|_, w| w.lcd_reset().clear_bit());
         lcd.lcd_misc().modify(|_, w| w.lcd_afifo_reset().set_bit());
+        lcd.lcd_misc().modify(|_, w| w.lcd_afifo_reset().clear_bit());
 
         // PAC: lcd_clk_sel 0/3 = no clock (reset is 0). CLK160 + /1 → LCD_CLK
         // 160 MHz; PCLK = LCD_CLK / 9 ≈ 17.8 MHz. clk_en opens the reg gate.
