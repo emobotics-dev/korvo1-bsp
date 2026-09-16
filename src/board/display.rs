@@ -211,8 +211,10 @@ impl RgbPanel {
             start_axi_dma(r0);
         }
 
-        start_lcd();
+        // Armed before the stream: the underrun tally and restart live in this
+        // interrupt, and the opening frame is the likeliest underrun there is.
         enable_vsync_irq();
+        start_lcd();
 
         Ok(Self { _disp: disp, _dma: dma })
     }
@@ -400,6 +402,12 @@ fn switch_scan(ring: *mut DmaDesc) {
 
 fn enable_vsync_irq() {
     let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
+    // Drop whatever the bring-up resets left latched, so the first underrun
+    // this counts is a real one and not an echo of `configure_lcd_cam`.
+    lcd.lc_dma_int_clr().write(|w| {
+        w.lcd_vsync_int_clr().set_bit();
+        w.lcd_underrun_int_clr().set_bit()
+    });
     lcd.lc_dma_int_ena().modify(|_, w| {
         w.lcd_vsync_int_ena().set_bit();
         w.lcd_underrun_int_ena().set_bit()
