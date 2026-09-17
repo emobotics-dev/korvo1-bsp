@@ -75,42 +75,29 @@ impl FramePair {
     }
 }
 
-/// Timings for SUB3 / ST7262E43 at 30 Hz — the Espressif BSP porches, with
-/// only the pixel clock chosen for us.
+/// Timings for SUB3 / ST7262E43, inside the datasheet's window: DCLK
+/// 23..27 MHz, Th 808..896, Tv 488..504, Tvw <= 8, Tvbp <= 12, Tvfp >= 4.
 ///
-/// The pixel clock is the binding constraint, not the panel. With the
-/// framebuffer in PSRAM the scan DMA and the CPU share that bus, so a faster
-/// clock starves the scan FIFO: the picture then shows a black band where it
-/// ran dry and resumes a few pixels out of phase. Swept under a real LVGL
-/// workload, per 300 frames:
-///
-/// | PCLK | underruns |
-/// |---|---|
-/// | 32.0 MHz | 29 |
-/// | 26.7 MHz and below | 0 |
-///
-/// 60 Hz needs 32 MHz with these porches and is therefore not available while
-/// the CPU renders into PSRAM — ESP-IDF's own RGB example runs this panel at
-/// 18 MHz for the same reason. 30 Hz is what the application needs, and asking
-/// for half the scan bandwidth gives it back to the CPU, which shares the bus.
+/// Both totals sit at their maximum, the longest legal frame, which leaves the
+/// scan FIFO the most slack on the PSRAM bus the DMA shares with the CPU (32 MHz
+/// with the older, longer frame measured 29 underruns per 300 frames).
 const LCD_CLK_HZ: u32 = 160_000_000;
-/// `lcd_clkcnt_n` + 1. PCLK = 16 MHz, giving 31.5 Hz with these porches and
-/// ample margin below the measured limit.
-const PCLK_DIV: u32 = 10;
+/// `lcd_clkcnt_n` + 1: 26.67 MHz, the only divider of 160 MHz inside 23..27.
+const PCLK_DIV: u32 = 6;
 const PCLK_HZ: u32 = LCD_CLK_HZ / PCLK_DIV;
-const HSYNC_PULSE: u32 = 40;
-const HSYNC_BACK: u32 = 40;
-const HSYNC_FRONT: u32 = 48;
-const VSYNC_PULSE: u32 = 23;
-const VSYNC_BACK: u32 = 32;
-const VSYNC_FRONT: u32 = 13;
+const HSYNC_PULSE: u32 = 8;
+const HSYNC_BACK: u32 = 48;
+const HSYNC_FRONT: u32 = 40;
+const VSYNC_PULSE: u32 = 8;
+const VSYNC_BACK: u32 = 12;
+const VSYNC_FRONT: u32 = 4;
 
 /// Total clocks per frame, blanking included.
 const FRAME_CLOCKS: u32 = (HSYNC_PULSE + HSYNC_BACK + SCREEN_W as u32 + HSYNC_FRONT)
     * (VSYNC_PULSE + VSYNC_BACK + SCREEN_H as u32 + VSYNC_FRONT);
 /// Scan-out rate the timings above produce.
 pub const REFRESH_HZ: u32 = PCLK_HZ / FRAME_CLOCKS;
-const _: () = assert!(REFRESH_HZ == 31, "timings must stay within a hair of 30 Hz");
+const _: () = assert!(REFRESH_HZ == 59, "timings must stay inside the panel's specified window");
 
 /// Bytes per DMA descriptor: two scanlines (fits the 12-bit size field).
 const DESC_BYTES: usize = SCREEN_W as usize * 2 * 2;

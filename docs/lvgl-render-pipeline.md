@@ -22,7 +22,7 @@ dev-dependency; the library crate does not take it).
 ## Framebuffer mode
 
 The 4.3" ST7262E43 is **RGB parallel**. LCD_CAM + AXI DMA clock a whole
-frame onto the pins every vsync (60 Hz, PCLK 32 MHz — see `REFRESH_HZ`). There is no
+frame onto the pins every vsync (59 Hz, PCLK 26.67 MHz — see `REFRESH_HZ`). There is no
 command that sends a dirty rectangle, so a panel-sized buffer must live
 in memory the DMA can read.
 
@@ -71,8 +71,8 @@ for RGB/DSI. `Ui::init` does not know the mode.
 | 1× PSRAM FB + **SRAM bounce buffers** | DMA reads SRAM only; CPU copies lines from PSRAM. Extra DRAM + CPU. Espressif's answer to **PSRAM bandwidth** (Quad SPI, Wi-Fi stealing the bus), not to RGB itself |
 | 3× FB + LVGL FULL | extra FPS headroom; 2.25 MiB |
 
-Bounce is a fallback. Korvo-1 is octal 16 MiB; PCLK is 18 MHz; AXI DMA
-fetches PSRAM directly. We did not need bounce for a stable 60 Hz scan.
+Bounce is a fallback. Korvo-1 is octal 16 MiB; PCLK is 26.67 MHz; AXI DMA
+fetches PSRAM directly. We did not need bounce for a stable 59 Hz scan.
 
 ### Who else uses this
 
