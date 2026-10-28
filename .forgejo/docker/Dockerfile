@@ -28,10 +28,12 @@ ENV RUSTUP_HOME=/opt/rustup \
     CARGO_HOME=/opt/cargo \
     PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-# Nightly + rust-src + the S31 target, baked (containers.md §1: no rustup at
-# job time). rust-toolchain.toml in the repo names the same target.
+# The repo's pinned nightly + rust-src + the S31 target, baked (containers.md
+# §1: no rustup at job time). Must equal rust-toolchain.toml's `channel`;
+# ci.yml runs with RUSTUP_AUTO_INSTALL=0, so a mismatch fails instead of
+# downloading.
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
-        sh -s -- -y --no-modify-path --default-toolchain nightly && \
+        sh -s -- -y --no-modify-path --default-toolchain nightly-2026-10-28 && \
     rustup component add rust-src && \
     rustup target add riscv32imafc-unknown-none-elf
 

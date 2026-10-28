@@ -387,7 +387,8 @@ pub fn reset_attached(board: &Board, l: &mut Listener<DrainedSource>) -> Result<
                 .ok_or_else(|| format!("board {}: the listener has no port — an earlier reconnect failed", board.id))?;
             reset_lines_sequence(held, &board.id)
         }
-        // The console is not the probe, so the port is NOT released here either.
+        // The console is not the probe, so the port is NOT released here
+        // either.
         Reset::ProbeRs { .. } => hard_reset(board),
         Reset::Espflash => l.across_reset(|| reset_and_reopen(board)),
     }?;

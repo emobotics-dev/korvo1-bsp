@@ -790,8 +790,9 @@ mod tests {
         let noise = vec![0xff; 8];
         let mut l = Listener::new(Scripted {
             chunks: vec![
-                // Noise and its newline, then the line that matters. Two separate
-                // reads, so the first wait consumes only the noise line.
+                // Noise and its newline, then the line that matters. Two
+                // separate reads, so the first wait consumes only the noise
+                // line.
                 Ok([noise.as_slice(), b"\n"].concat()),
                 Ok(b"INFO: identity: rgb_scanout version=0.1.0 app_elf_sha256=d862a888b3f7\n".to_vec()),
             ],
