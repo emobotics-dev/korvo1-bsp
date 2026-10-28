@@ -110,6 +110,23 @@ pub fn dma_buffer(len: usize) -> Vec<u8, InternalMemory> {
     v
 }
 
+/// What [`psram_buffer`] returns, nameable without this crate's allocator.
+#[cfg(feature = "psram")]
+pub type PsramBuffer = Vec<u8, ExternalMemory>;
+
+/// A zeroed byte buffer on the PSRAM heap that [`psram_split`] registered.
+///
+/// `alloc::vec!` never lands there while internal DRAM has room: `esp-alloc`
+/// is first-fit and [`init_heap`] registers DRAM first, so PSRAM is reached
+/// only by naming it. For socket rings, TLS records and message buffers, which
+/// otherwise compete with the radio for DRAM.
+#[cfg(feature = "psram")]
+pub fn psram_buffer(len: usize) -> PsramBuffer {
+    let mut v = Vec::with_capacity_in(len, ExternalMemory);
+    v.resize(len, 0);
+    v
+}
+
 /// No-op: S31 can DMA from PSRAM.
 #[inline]
 pub fn assert_dma_capable(_buf: &[u8]) {}
