@@ -257,10 +257,10 @@ pub fn ensure_image(
     // give up.
     let why = match (capture, hole.as_deref(), panicked.as_deref()) {
         (_, Some(marker), _) => Some(format!("the capture has a hole ({marker}), so nothing is proved")),
-        // A panic before the application could name itself leaves an identity we
-        // cannot trust — and a firmware that panics on boot is precisely what a
-        // fresh image repairs. Reported as the reason so the write is not
-        // mistaken for a routine one.
+        // A panic before the application could name itself leaves an identity
+        // we cannot trust — and a firmware that panics on boot is precisely
+        // what a fresh image repairs. Reported as the reason so the write is
+        // not mistaken for a routine one.
         (Capture::NoIdentity | Capture::NoApplication, _, Some(line)) => {
             Some(format!("the board panicked before naming itself — {line}"))
         }

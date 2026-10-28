@@ -454,7 +454,8 @@ fn run(cli: &Cli) -> Result<(), String> {
                 board::no_panic(&l, "during the capture")?;
                 return Err(format!("never printed {until:?} within {secs:?}.\nTranscript: {}", cap.display()));
             }
-            // No `--until`: the deadline IS the end of the capture, not a failure.
+            // No `--until`: the deadline IS the end of the capture, not a
+            // failure.
             Outcome::DeadlineExpired => {}
             Outcome::SourceFailed(m) => return Err(format!("{}: {m}", target.board.port)),
         }

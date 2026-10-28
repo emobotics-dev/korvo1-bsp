@@ -65,7 +65,7 @@ RUN llvm_lib="$(dirname "$(find /usr/lib -name 'libclang.so' -o -name 'libclang.
     ln -sfn "$llvm_lib" /opt/libclang
 
 # ── Rust toolchain ───────────────────────────────────────────────
-# Stock nightly, matching rust-toolchain.toml. `build-std` compiles core/alloc
+# The pinned nightly, rust-toolchain.toml's `channel`: bump the two together. `build-std` compiles core/alloc
 # from source, so `rust-src` is required and no prebuilt target std is used —
 # but the target is added anyway so host-side `cargo check --target` works
 # without build-std.
@@ -74,7 +74,7 @@ ENV RUSTUP_HOME=/home/claude/.rustup \
     CARGO_HOME=/home/claude/.cargo \
     PATH="/home/claude/.cargo/bin:/opt/riscv32-esp-elf/bin:${PATH}"
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-    | sh -s -- -y --no-modify-path --default-toolchain nightly --profile minimal \
+    | sh -s -- -y --no-modify-path --default-toolchain nightly-2026-10-28 --profile minimal \
     && rustup component add rustfmt clippy rust-src \
     && rustup target add riscv32imafc-unknown-none-elf
 
