@@ -446,7 +446,10 @@ pub unsafe fn flush_blocking() {
         }
         push(&mut tx, &tmp[..n]);
     }
-    let _ = tx.flush();
+    // No `tx.flush()`: the driver's flush waits for transmit-done without a
+    // bound, and from the second core it never returns -- a panic there then
+    // hung the board after its message. The panic path drains the FIFO with a
+    // bound of its own (`wait_for_tx_idle`) before it resets.
     TX.lock(|t| *t.borrow_mut() = Some(TxCell(tx)));
 }
 
