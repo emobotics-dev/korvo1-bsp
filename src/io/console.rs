@@ -619,8 +619,11 @@ fn wait_for_tx_idle() {
     let uart = unsafe { &*esp32s31::UART0::PTR };
     // ~128 bytes at 115200 is about 11 ms; this ceiling is far past that and is
     // reached only by a transmitter that is not moving at all.
+    // An empty FIFO is not an idle line: the shifter still holds the last
+    // byte, and a reset taken then cuts the tail off the message. Wait for the
+    // transmitter's state machine too, under the same ceiling.
     for _ in 0..1_000_000u32 {
-        if uart.status().read().txfifo_cnt().bits() == 0 {
+        if uart.status().read().txfifo_cnt().bits() == 0 && uart.fsm_status().read().st_utx_out().bits() == 0 {
             return;
         }
         core::hint::spin_loop();
