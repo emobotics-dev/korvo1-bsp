@@ -140,6 +140,8 @@ static UNDERRUNS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32:
 static NEED_RESTART: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Scan restarts since boot: how often an underrun's phase shift was undone.
 static RESTARTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Frame boundaries since boot: the scan rate the panel actually receives.
+static VBLANKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static VBLANK_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 static VBLANK_CTX: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -272,6 +274,12 @@ impl RgbPanel {
     /// undid. Without them the picture keeps whatever phase the underrun left.
     pub fn restarts(&self) -> u32 {
         RESTARTS.load(Ordering::Relaxed)
+    }
+
+    /// Frame boundaries since boot. Over a timed window this is the measured
+    /// scan rate, which [`REFRESH_HZ`] only computes from the configuration.
+    pub fn vblanks(&self) -> u32 {
+        VBLANKS.load(Ordering::Relaxed)
     }
 
     /// ISR calls `hook(ctx)` after a queued present is scanned. `hook` must be
@@ -422,6 +430,7 @@ extern "C" fn lcd_vsync_irq() {
         lcd.lc_dma_int_clr().write(|w| w.lcd_underrun_int_clr().set_bit());
     }
     lcd.lc_dma_int_clr().write(|w| w.lcd_vsync_int_clr().set_bit());
+    VBLANKS.fetch_add(1, Ordering::Relaxed);
 
     if NEED_RESTART.swap(false, Ordering::Relaxed) {
         let ring = CURRENT_RING.load(Ordering::Acquire);
