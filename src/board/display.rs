@@ -46,11 +46,16 @@ unsafe impl Send for FramePair {}
 unsafe impl Sync for FramePair {}
 
 impl FramePair {
+    /// Bytes [`carve`](Self::carve) needs from any start address: both
+    /// buffers plus the worst-case alignment offset. The `reserve` to hand
+    /// `mem::psram_split`, so the rest of PSRAM stays on the heap.
+    pub const RESERVE: usize = FRAME_BYTES * 2 + Self::ALIGN - 1;
+    const ALIGN: usize = 64;
+
     /// Carve two [`FRAME_BYTES`] RGB565 buffers from mapped PSRAM, 64-byte
     /// aligned.
     pub fn carve(psram: &'static mut [MaybeUninit<u8>]) -> Result<Self, DisplayError> {
-        const ALIGN: usize = 64;
-        let off = psram.as_mut_ptr().align_offset(ALIGN);
+        let off = psram.as_mut_ptr().align_offset(Self::ALIGN);
         if psram.len() < off + FRAME_BYTES * 2 {
             return Err(DisplayError::Framebuffer);
         }

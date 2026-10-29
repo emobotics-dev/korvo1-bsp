@@ -562,8 +562,10 @@ async fn main(spawner: Spawner) {
     // because nearly all code and every font is fetched over this bus.
     log::info!("flash fetch mode: {}", board::flash_fetch_mode().as_str());
 
-    let psram = mem::psram_map(board.psram);
-    let frames = FramePair::carve(psram).expect("two 800x480 RGB565 framebuffers");
+    // The rest of PSRAM goes on the heap: LVGL's draw layers (24 KiB each)
+    // do not fit the internal arena alongside everything else.
+    let psram = mem::psram_split(board.psram, FramePair::RESERVE).expect("PSRAM holds both framebuffers");
+    let frames = FramePair::carve(psram.private).expect("two 800x480 RGB565 framebuffers");
     let panel = RgbPanel::new(board.lcd, frames).expect("RGB panel init");
     let scan = RgbScanOut::leak(panel);
     SCAN.store(core::ptr::from_ref(scan).cast_mut(), Ordering::Release);
