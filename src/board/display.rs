@@ -513,7 +513,7 @@ fn configure_lcd_cam() {
         lcd.lcd_misc().modify(|_, w| w.lcd_afifo_reset().clear_bit());
 
         // PAC: lcd_clk_sel 0/3 = no clock (reset is 0). CLK160 + /1 → LCD_CLK
-        // 160 MHz; PCLK = LCD_CLK / 9 ≈ 17.8 MHz. clk_en opens the reg gate.
+        // 160 MHz; PCLK = LCD_CLK / PCLK_DIV. clk_en opens the reg gate.
         lcd.lcd_clock().modify(|_, w| {
             w.clk_en().set_bit();
             w.lcd_clk_sel().bits(2);
@@ -526,6 +526,15 @@ fn configure_lcd_cam() {
             w.lcd_ck_out_edge().set_bit()
         });
 
+        // Three writes ESP-IDF's RGB bring-up makes are absent on purpose, each
+        // measured on the board (2026-10-29) rather than copied:
+        // - `lcd_dout_cyclelen` keeps its reset value 1: in RGB mode it does
+        //   not stretch pixels — the scan measures REFRESH_HZ with it;
+        // - HP_SYS `LCDCAM_MEM_LP_CTRL` resets to 0x06 (`lp_en` set) with
+        //   `force_ctrl` clear, i.e. under hardware control, where `lp_en` does
+        //   not apply;
+        // - `lcd_trans_buff_cfg` stays off: no underruns in spec, and at 32 MHz
+        //   it changed nothing outside scene-to-scene noise.
         lcd.lcd_user().modify(|_, w| {
             w.lcd_cmd().clear_bit();
             w.lcd_dummy().clear_bit();
