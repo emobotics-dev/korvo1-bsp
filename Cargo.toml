@@ -84,7 +84,6 @@ allocator-api2      = { version = "0.3.0", default-features = false, features = 
 heapless            = { version = "0.9.3", features = ["nightly"] }
 log                 = "0.4"
 static_cell         = { version = "2.1.1", features = ["nightly"] }
-thiserror-no-std    = "2.0.2"
 
 # Emits `KORVO1_BSP_BUILD_MARK` for the `identity` feature. Host-only: a build
 # dependency is compiled for the build machine and never linked into firmware.

@@ -23,6 +23,16 @@ use esp_rom_sys as _;
 #[macro_use]
 mod fmt;
 
+/// `usize` to `u32`, losslessly.
+///
+/// The two are one width on the only target this crate builds for, and that is
+/// checked by the types rather than asserted: `usize::to_le_bytes` returns
+/// `[u8; 4]` only where `usize` is 32 bits, so on any other target this does
+/// not compile. An `as` cast would compile everywhere and truncate silently.
+pub(crate) const fn usize_to_u32(v: usize) -> u32 {
+    u32::from_le_bytes(v.to_le_bytes())
+}
+
 /// Replaces embassy-executor's `Spawner::must_spawn`, dropped in 0.10.
 #[macro_export]
 macro_rules! must_spawn {
@@ -56,6 +66,7 @@ pub use esp_bootloader_esp_idf as __bootloader;
 
 /// Reads back the descriptor [`app_desc!`] emits.
 #[cfg(feature = "app-desc")]
+#[must_use]
 pub fn app_desc() -> &'static __bootloader::EspAppDesc {
     unsafe extern "C" {
         #[link_name = "esp_app_desc"]
@@ -70,6 +81,7 @@ pub const PKG_VERSION_BYTES: usize = 16;
 
 #[cfg(feature = "app-desc")]
 #[doc(hidden)]
+#[must_use]
 pub const fn __str_to_fixed<const N: usize>(s: &str) -> [u8; N] {
     let bytes = s.as_bytes();
     let mut out = [0u8; N];
@@ -94,6 +106,7 @@ fn pkg_version() -> &'static str {
 
 /// The ELF's content hash from the esp-idf application descriptor.
 #[cfg(feature = "app-desc")]
+#[must_use]
 pub fn app_elf_sha256() -> &'static [u8; 32] {
     app_desc().app_elf_sha256()
 }

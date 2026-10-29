@@ -59,8 +59,9 @@ macro_rules! init_heap_sized {
 /// Map the board's external PSRAM and return the whole region as a private
 /// slice. Nothing is registered with the global heap.
 #[cfg(feature = "psram")]
+#[must_use]
 pub fn psram_map(psram: PSRAM<'static>) -> &'static mut [MaybeUninit<u8>] {
-    let psram = esp_hal::psram::Psram::new(psram, Default::default());
+    let psram = esp_hal::psram::Psram::new(psram, esp_hal::psram::PsramConfig::default());
     let (base, total) = psram.raw_parts();
     info!("PSRAM mapped: {} KiB private", total / 1024);
     unsafe { core::slice::from_raw_parts_mut(base.cast::<MaybeUninit<u8>>(), total) }
@@ -74,6 +75,11 @@ pub struct PsramSplit {
 }
 
 /// Carve `reserve` bytes private from PSRAM; register the rest globally.
+///
+/// # Errors
+///
+/// When `reserve` is larger than the mapped PSRAM; nothing is registered with
+/// the heap then.
 #[cfg(feature = "psram")]
 pub fn psram_split(psram: PSRAM<'static>, reserve: usize) -> Result<PsramSplit, &'static str> {
     let mapped = psram_map(psram);
@@ -133,6 +139,7 @@ pub fn external_free() -> usize {
 }
 
 /// A zeroed byte buffer in internal DRAM, suitable as a DMA descriptor arena.
+#[must_use]
 pub fn dma_buffer(len: usize) -> Vec<u8, InternalMemory> {
     let mut v = Vec::with_capacity_in(len, InternalMemory);
     v.resize(len, 0);
@@ -150,6 +157,7 @@ pub type PsramBuffer = Vec<u8, ExternalMemory>;
 /// only by naming it. For socket rings, TLS records and message buffers, which
 /// otherwise compete with the radio for DRAM.
 #[cfg(feature = "psram")]
+#[must_use]
 pub fn psram_buffer(len: usize) -> PsramBuffer {
     let mut v = Vec::with_capacity_in(len, ExternalMemory);
     v.resize(len, 0);

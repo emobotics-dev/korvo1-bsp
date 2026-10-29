@@ -20,6 +20,7 @@ pub enum InputCaps {
 /// ladder in [`buttons`], but a capability descriptor names one input model and
 /// the panel is the one a view cannot be built without. Read the buttons
 /// directly rather than inferring them from here.
+#[must_use]
 pub const fn input_caps() -> InputCaps {
     InputCaps::Pointer { width: SCREEN_W, height: SCREEN_H }
 }

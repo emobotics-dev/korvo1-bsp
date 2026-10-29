@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! 800×480 RGB565 panel on LCD_CAM + AXI DMA.
+//! 800×480 RGB565 panel on `LCD_CAM` + AXI DMA.
 //!
-//! esp-hal 1.2 (the fork's `local-1.2`) does not yet expose LCD_CAM on
+//! esp-hal 1.2 (the fork's `local-1.2`) does not yet expose `LCD_CAM` on
 //! ESP32-S31 (`rgb_display` is `not_supported`). This module talks to the PAC
 //! (`LCD_CAM`, `AXI_DMA`, `HP_SYS_CLKRST`) until the HAL grows the driver.
 //!
@@ -54,6 +54,11 @@ impl FramePair {
 
     /// Carve two [`FRAME_BYTES`] RGB565 buffers from mapped PSRAM, 64-byte
     /// aligned.
+    ///
+    /// # Errors
+    ///
+    /// [`DisplayError::Framebuffer`] when `psram` cannot hold both buffers
+    /// after aligning its start, or the carved address is null.
     pub fn carve(psram: &'static mut [MaybeUninit<u8>]) -> Result<Self, DisplayError> {
         let off = psram.as_mut_ptr().align_offset(Self::ALIGN);
         if psram.len() < off + FRAME_BYTES * 2 {
@@ -70,11 +75,13 @@ impl FramePair {
     }
 
     /// First buffer.
+    #[must_use]
     pub fn a(self) -> NonNull<u8> {
         self.a
     }
 
     /// Second buffer.
+    #[must_use]
     pub fn b(self) -> NonNull<u8> {
         self.b
     }
@@ -97,16 +104,46 @@ const VSYNC_PULSE: u32 = 8;
 const VSYNC_BACK: u32 = 12;
 const VSYNC_FRONT: u32 = 4;
 
+/// Clocks per line and lines per frame, blanking included.
+const H_TOTAL: u32 = HSYNC_PULSE + HSYNC_BACK + SCREEN_W as u32 + HSYNC_FRONT;
+const V_TOTAL: u32 = VSYNC_PULSE + VSYNC_BACK + SCREEN_H as u32 + VSYNC_FRONT;
 /// Total clocks per frame, blanking included.
-const FRAME_CLOCKS: u32 = (HSYNC_PULSE + HSYNC_BACK + SCREEN_W as u32 + HSYNC_FRONT)
-    * (VSYNC_PULSE + VSYNC_BACK + SCREEN_H as u32 + VSYNC_FRONT);
+const FRAME_CLOCKS: u32 = H_TOTAL * V_TOTAL;
 /// Scan-out rate the timings above produce.
 pub const REFRESH_HZ: u32 = PCLK_HZ / FRAME_CLOCKS;
 const _: () = assert!(REFRESH_HZ == 59, "timings must stay inside the panel's specified window");
 
+/// A timing constant narrowed to an 8-bit register field.
+///
+/// Only ever called to initialise a `const`, so a value that does not fit stops
+/// the build rather than being truncated into the register.
+const fn field_u8(v: u32) -> u8 {
+    let [b, 0, 0, 0] = v.to_le_bytes() else { panic!("value exceeds its 8-bit register field") };
+    b
+}
+
+/// [`field_u8`] for a 16-bit field.
+const fn field_u16(v: u32) -> u16 {
+    let [lo, hi, 0, 0] = v.to_le_bytes() else { panic!("value exceeds its 16-bit register field") };
+    u16::from_le_bytes([lo, hi])
+}
+
+/// The timings above as the `LCD_CAM` fields take them: each field holds one
+/// less than the count it encodes.
+const CLKCNT_N: u8 = field_u8(PCLK_DIV - 1);
+const HSYNC_WIDTH: u8 = field_u8(HSYNC_PULSE - 1);
+const VSYNC_WIDTH: u16 = field_u16(VSYNC_PULSE - 1);
+const HB_FRONT: u16 = field_u16(HSYNC_BACK + HSYNC_PULSE - 1);
+const VB_FRONT: u16 = field_u16(VSYNC_BACK + VSYNC_PULSE - 1);
+const HT_WIDTH: u16 = field_u16(H_TOTAL - 1);
+const VT_HEIGHT: u16 = field_u16(V_TOTAL - 1);
+
 /// Bytes per DMA descriptor: two scanlines (fits the 12-bit size field).
 const DESC_BYTES: usize = SCREEN_W as usize * 2 * 2;
 const DESC_COUNT: usize = FRAME_BYTES / DESC_BYTES;
+/// [`DESC_BYTES`] as the descriptor's `size` and `length` fields take it.
+const DESC_SIZE_FIELD: u32 = crate::usize_to_u32(DESC_BYTES);
+const _: () = assert!(DESC_SIZE_FIELD < 1 << 12, "a descriptor's size must fit its 12-bit field");
 
 /// AXI DMA trigger ID for LCD0 (`SOC_GDMA_TRIG_PERIPH_LCD0`).
 const AXI_PERI_LCD0: u8 = 0;
@@ -173,7 +210,13 @@ unsafe impl Send for RgbPanel {}
 unsafe impl Sync for RgbPanel {}
 
 impl RgbPanel {
-    /// Bring up LCD_CAM RGB + AXI DMA looping over the first frame of `frames`.
+    /// Bring up `LCD_CAM` RGB + AXI DMA looping over the first frame of
+    /// `frames`.
+    ///
+    /// # Errors
+    ///
+    /// None today: no step of the bring-up can fail, so this always returns
+    /// `Ok`.
     pub fn new(lcd: LcdResources, frames: FramePair) -> Result<Self, DisplayError> {
         enable_lcd_clocks();
         let lcd = mux_lcd_pins(lcd);
@@ -252,9 +295,12 @@ impl RgbPanel {
     /// or shorter. Intended for bring-up measurement, not production use.
     pub fn set_pclk_div(&self, div: u32) {
         let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
+        // Saturating first changes nothing: anything above 64 clamps to 64
+        // either way, and what is left fits the field with no cast.
+        let div = u8::try_from(div).unwrap_or(u8::MAX).clamp(2, 64);
         // SAFETY: `lcd_clkcnt_n` is a plain divider field.
         unsafe {
-            lcd.lcd_clock().modify(|_, w| w.lcd_clkcnt_n().bits((div.clamp(2, 64) - 1) as u8));
+            lcd.lcd_clock().modify(|_, w| w.lcd_clkcnt_n().bits(div - 1));
             lcd.lcd_user().modify(|_, w| w.lcd_update().set_bit());
         }
     }
@@ -292,11 +338,10 @@ impl RgbPanel {
 
 fn fill_ring(descs: &mut [DmaDesc; DESC_COUNT], fb: *mut u8) -> *mut DmaDesc {
     let base = descs.as_mut_ptr();
-    for i in 0..DESC_COUNT {
+    for (i, d) in descs.iter_mut().enumerate() {
         let last = i + 1 == DESC_COUNT;
         let suc_eof = u32::from(last);
-        let d = &mut descs[i];
-        d.dw0 = (DESC_BYTES as u32) | ((DESC_BYTES as u32) << 12) | (suc_eof << 30) | (1 << 31);
+        d.dw0 = DESC_SIZE_FIELD | (DESC_SIZE_FIELD << 12) | (suc_eof << 30) | (1 << 31);
         d.buffer = fb.wrapping_add(i * DESC_BYTES);
         d.next = if last { base } else { base.wrapping_add(i + 1) };
     }
@@ -312,7 +357,7 @@ pub(crate) fn cache_writeback(addr: *const u8, size: usize) {
     }
     // SAFETY: `addr`..`addr+size` is the live framebuffer, sprite, or
     // descriptor.
-    unsafe { Cache_WriteBack_Addr(CACHE_MAP_L1_DCACHE, addr as u32, size as u32) };
+    unsafe { Cache_WriteBack_Addr(CACHE_MAP_L1_DCACHE, addr as u32, crate::usize_to_u32(size)) };
 }
 
 /// Drop CPU copies after PPA/2D-DMA wrote PSRAM (present writeback would
@@ -322,7 +367,7 @@ pub(crate) fn cache_invalidate(addr: *const u8, size: usize) {
         fn Cache_Invalidate_Addr(map: u32, addr: u32, size: u32);
     }
     // SAFETY: region is a PSRAM buffer the 2D-DMA just wrote.
-    unsafe { Cache_Invalidate_Addr(CACHE_MAP_L1_DCACHE, addr as u32, size as u32) };
+    unsafe { Cache_Invalidate_Addr(CACHE_MAP_L1_DCACHE, addr as u32, crate::usize_to_u32(size)) };
 }
 
 unsafe fn start_axi_dma(ring: *mut DmaDesc) {
@@ -521,7 +566,7 @@ fn configure_lcd_cam() {
             w.lcd_clkm_div_a().bits(0);
             w.lcd_clkm_div_b().bits(0);
             w.lcd_clk_equ_sysclk().clear_bit();
-            w.lcd_clkcnt_n().bits((PCLK_DIV - 1) as u8);
+            w.lcd_clkcnt_n().bits(CLKCNT_N);
             w.lcd_ck_idle_edge().clear_bit();
             w.lcd_ck_out_edge().set_bit()
         });
@@ -551,15 +596,9 @@ fn configure_lcd_cam() {
             w.lcd_vbk_cyclelen().bits(0)
         });
 
-        let hsw = HSYNC_PULSE;
-        let hbp = HSYNC_BACK;
-        let hfp = HSYNC_FRONT;
-        let vsw = VSYNC_PULSE;
-        let vbp = VSYNC_BACK;
-        let vfp = VSYNC_FRONT;
         lcd.lcd_rgb_ctrl().modify(|_, w| {
-            w.lcd_hsync_width().bits((hsw - 1) as u8);
-            w.lcd_vsync_width().bits((vsw - 1) as u16);
+            w.lcd_hsync_width().bits(HSYNC_WIDTH);
+            w.lcd_vsync_width().bits(VSYNC_WIDTH);
             w.lcd_hs_blank_en().set_bit();
             w.lcd_hsync_idle_pol().set_bit();
             w.lcd_vsync_idle_pol().set_bit();
@@ -567,16 +606,16 @@ fn configure_lcd_cam() {
             w.lcd_hsync_position().bits(0)
         });
         lcd.lcd_rgb_blank().modify(|_, w| {
-            w.lcd_hb_front().bits((hbp + hsw - 1) as u16);
-            w.lcd_vb_front().bits((vbp + vsw - 1) as u16)
+            w.lcd_hb_front().bits(HB_FRONT);
+            w.lcd_vb_front().bits(VB_FRONT)
         });
         lcd.lcd_rgb_horizontal().modify(|_, w| {
-            w.lcd_ha_width().bits(u16::from(SCREEN_W) - 1);
-            w.lcd_ht_width().bits((hsw + hbp + u32::from(SCREEN_W) + hfp - 1) as u16)
+            w.lcd_ha_width().bits(SCREEN_W - 1);
+            w.lcd_ht_width().bits(HT_WIDTH)
         });
         lcd.lcd_rgb_vertical().modify(|_, w| {
-            w.lcd_va_height().bits(u16::from(SCREEN_H) - 1);
-            w.lcd_vt_height().bits((vsw + vbp + u32::from(SCREEN_H) + vfp - 1) as u16)
+            w.lcd_va_height().bits(SCREEN_H - 1);
+            w.lcd_vt_height().bits(VT_HEIGHT)
         });
 
         lcd.lcd_user().modify(|_, w| w.lcd_update().set_bit());

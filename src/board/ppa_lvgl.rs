@@ -139,23 +139,20 @@ fn drain(q: &Queue) -> bool {
 
 /// Submit without waiting, settling first if the ring is full.
 fn submit_deferred(q: &Queue, op: Op) -> bool {
-    let fence = match q.submit(op) {
-        Ok(f) => f,
-        Err(_) => {
-            // The ring being full is ordinary; failing to empty it is not, and
-            // a silent fall back to the CPU is how that stayed hidden before.
-            if !drain(q) {
-                log::warn!("ppa: ring would not drain, falling back");
-                return false;
-            }
-            match q.submit(op) {
-                Ok(f) => f,
-                Err(_) => {
-                    log::warn!("ppa: ring still full after drain, falling back");
-                    return false;
-                }
-            }
+    let fence = if let Ok(f) = q.submit(op) {
+        f
+    } else {
+        // The ring being full is ordinary; failing to empty it is not, and
+        // a silent fall back to the CPU is how that stayed hidden before.
+        if !drain(q) {
+            log::warn!("ppa: ring would not drain, falling back");
+            return false;
         }
+        let Ok(f) = q.submit(op) else {
+            log::warn!("ppa: ring still full after drain, falling back");
+            return false;
+        };
+        f
     };
     // SAFETY: LVGL draw thread only; see `PENDING`.
     unsafe { PENDING = Some(fence) };
@@ -171,7 +168,7 @@ fn wait(q: &Queue, fence: Fence) -> bool {
     /// a fence may sit behind up to `QUEUE_DEPTH` of them and each can produce
     /// its own wake; a bound of a few tokens ran out first and reported a
     /// stall that was really a queue still working.
-    const WAKES: u32 = QUEUE_DEPTH as u32 + 4;
+    const WAKES: u32 = crate::usize_to_u32(QUEUE_DEPTH) + 4;
 
     if q.is_complete(fence) {
         return true;
@@ -224,25 +221,30 @@ unsafe fn cpu_fill(base: NonNull<u8>, cfg: &FillConfig) {
     for row in 0..rows {
         let start = (y + row) * pic_w + x;
         // SAFETY: the run stays inside the picture.
+        #[expect(
+            clippy::cast_ptr_alignment,
+            reason = "an RGB565 picture starts on LV_DRAW_BUF_ALIGN (4) and every pixel is 2 bytes, so each pixel address is 2-byte aligned"
+        )]
         let px = unsafe { base.as_ptr().cast::<u16>().add(start) };
-        let mut i = 0;
+        let mut head = 0;
         // Align to a 4-byte boundary so the u32 stores are aligned.
         if (px as usize) % 4 != 0 && run > 0 {
-            // SAFETY: `i` is inside the run.
+            // SAFETY: `head` is inside the run.
             unsafe { px.write(rgb) };
-            i = 1;
+            head = 1;
         }
-        // SAFETY: `px + i` is 4-byte aligned and `i + 1 < run`.
-        let words = unsafe { px.add(i).cast::<u32>() };
-        let n = (run - i) / 2;
-        for k in 0..n {
+        // SAFETY: `px + head` is 4-byte aligned and `head + 1 < run`.
+        #[expect(clippy::cast_ptr_alignment, reason = "`px + head` is 4-byte aligned by the branch just above")]
+        let words = unsafe { px.add(head).cast::<u32>() };
+        let pairs = (run - head) / 2;
+        for k in 0..pairs {
             // SAFETY: `k` is within the run.
             unsafe { words.add(k).write(pair) };
         }
         // Odd tail.
-        if i + n * 2 < run {
+        if head + pairs * 2 < run {
             // SAFETY: the last pixel of the run.
-            unsafe { px.add(i + n * 2).write(rgb) };
+            unsafe { px.add(head + pairs * 2).write(rgb) };
         }
     }
 }
@@ -373,11 +375,33 @@ struct ClientConfig {
     data_burst_length: u32,
 }
 
+/// A C-side picture in the engine's 16-bit geometry, or `None` if it does not
+/// fit.
+///
+/// The ABI carries `uint32_t` throughout. A value past `u16` is rejected
+/// rather than truncated into a descriptor that would aim the DMA at some
+/// other part of memory.
+fn picture(base: NonNull<u8>, w: u32, h: u32) -> Option<Picture> {
+    Some(Picture { base, w: u16::try_from(w).ok()?, h: u16::try_from(h).ok()? })
+}
+
+/// [`picture`] for a block inside one.
+fn block(x: u32, y: u32, w: u32, h: u32) -> Option<Block> {
+    Some(Block {
+        x: u16::try_from(x).ok()?,
+        y: u16::try_from(y).ok()?,
+        w: u16::try_from(w).ok()?,
+        h: u16::try_from(h).ok()?,
+    })
+}
+
 /// Handed back as `ppa_client_handle_t`. The queue serves every operation, so
 /// the handle only records which one the client asked for.
 static CLIENT_TAGS: [u32; 3] = [0, 1, 2];
 
-/// SAFETY: called by LVGL's draw unit with a valid config and out-pointer.
+/// # Safety
+///
+/// Called by LVGL's draw unit with a valid config and out-pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ppa_register_client(config: *const c_void, ret_client: *mut *const u32) -> i32 {
     if config.is_null() || ret_client.is_null() {
@@ -393,13 +417,22 @@ pub unsafe extern "C" fn ppa_register_client(config: *const c_void, ret_client: 
     ESP_OK
 }
 
-/// SAFETY: `client` came from [`ppa_register_client`].
+/// # Safety
+///
+/// `client` came from [`ppa_register_client`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ppa_unregister_client(client: *const u32) -> i32 {
     if client.is_null() { ESP_ERR_INVALID_ARG } else { ESP_OK }
 }
 
-/// SAFETY: called by LVGL's draw unit with a valid [`FillConfig`].
+/// Fill a block, on the engine or the CPU.
+///
+/// Returns `ESP_ERR_INVALID_ARG` for a null pointer, and for an engine-sized
+/// fill whose geometry does not fit the engine's 16-bit fields.
+///
+/// # Safety
+///
+/// Called by LVGL's draw unit with a valid [`FillConfig`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ppa_do_fill(client: *const u32, config: *const c_void) -> i32 {
     if client.is_null() || config.is_null() {
@@ -420,16 +453,13 @@ pub unsafe extern "C" fn ppa_do_fill(client: *const u32, config: *const c_void) 
         return ESP_OK;
     }
 
-    let op = Op::Fill {
-        dst: Picture { base, w: cfg.out.pic_w as u16, h: cfg.out.pic_h as u16 },
-        block: Block {
-            x: cfg.out.block_offset_x as u16,
-            y: cfg.out.block_offset_y as u16,
-            w: cfg.fill_block_w as u16,
-            h: cfg.fill_block_h as u16,
-        },
-        color: argb8888_to_rgb565(cfg.fill_argb_color),
+    let (Some(dst), Some(block)) = (
+        picture(base, cfg.out.pic_w, cfg.out.pic_h),
+        block(cfg.out.block_offset_x, cfg.out.block_offset_y, cfg.fill_block_w, cfg.fill_block_h),
+    ) else {
+        return ESP_ERR_INVALID_ARG;
     };
+    let op = Op::Fill { dst, block, color: argb8888_to_rgb565(cfg.fill_argb_color) };
     // Maintain only the block's own bytes, not whole framebuffer rows. The
     // block is contiguous within each row, so this is one span per row —
     // expanded to cache-line boundaries, because a partial line shares itself
@@ -438,9 +468,9 @@ pub unsafe extern "C" fn ppa_do_fill(client: *const u32, config: *const c_void) 
     let x0 = (cfg.out.block_offset_x as usize * 2) & !(CACHE_LINE - 1);
     let x1 = ((cfg.out.block_offset_x + cfg.fill_block_w) as usize * 2 + CACHE_LINE - 1) & !(CACHE_LINE - 1);
     let run = x1 - x0;
-    let row0 = cfg.out.block_offset_y as usize;
+    let first_row = cfg.out.block_offset_y as usize;
     let rows = cfg.fill_block_h as usize;
-    let line = |r: usize| base.as_ptr().wrapping_add((row0 + r) * stride + x0);
+    let line = |r: usize| base.as_ptr().wrapping_add((first_row + r) * stride + x0);
 
     // Flush first: the engine writes memory directly, so any CPU-dirty line in
     // that span would later evict over its output.
@@ -472,7 +502,12 @@ pub unsafe extern "C" fn ppa_do_fill(client: *const u32, config: *const c_void) 
 /// A8 foreground at alpha 0, which makes the operation a copy. The engine takes
 /// all three surfaces explicitly, so the config maps across directly.
 ///
-/// SAFETY: called by LVGL's draw unit with a valid [`BlendConfig`].
+/// Returns `ESP_ERR_INVALID_ARG` for a null pointer, or for geometry or a
+/// foreground alpha that does not fit the engine's fields.
+///
+/// # Safety
+///
+/// Called by LVGL's draw unit with a valid [`BlendConfig`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ppa_do_blend(client: *const u32, config: *const c_void) -> i32 {
     if client.is_null() || config.is_null() {
@@ -499,29 +534,27 @@ pub unsafe extern "C" fn ppa_do_blend(client: *const u32, config: *const c_void)
         return ESP_ERR_INVALID_ARG;
     };
 
+    let (bg_in, fg_in) = (&cfg.in_bg, &cfg.in_fg);
+    let (Some(bg_pic), Some(bg_block), Some(fg_pic), Some(fg_block), Some(dst_pic), Some(dst_block), Ok(fg_alpha)) = (
+        picture(bg, bg_in.pic_w, bg_in.pic_h),
+        block(bg_in.block_offset_x, bg_in.block_offset_y, bg_in.block_w, bg_in.block_h),
+        picture(fg, fg_in.pic_w, fg_in.pic_h),
+        block(fg_in.block_offset_x, fg_in.block_offset_y, fg_in.block_w, fg_in.block_h),
+        picture(dst, cfg.out.pic_w, cfg.out.pic_h),
+        // The output block takes the background's size; see `Op::Blend`.
+        block(cfg.out.block_offset_x, cfg.out.block_offset_y, bg_in.block_w, bg_in.block_h),
+        u8::try_from(cfg.fg_alpha_fix_val),
+    ) else {
+        return ESP_ERR_INVALID_ARG;
+    };
     let op = Op::Blend {
-        bg: Picture { base: bg, w: cfg.in_bg.pic_w as u16, h: cfg.in_bg.pic_h as u16 },
-        bg_block: Block {
-            x: cfg.in_bg.block_offset_x as u16,
-            y: cfg.in_bg.block_offset_y as u16,
-            w: cfg.in_bg.block_w as u16,
-            h: cfg.in_bg.block_h as u16,
-        },
-        fg: Picture { base: fg, w: cfg.in_fg.pic_w as u16, h: cfg.in_fg.pic_h as u16 },
-        fg_block: Block {
-            x: cfg.in_fg.block_offset_x as u16,
-            y: cfg.in_fg.block_offset_y as u16,
-            w: cfg.in_fg.block_w as u16,
-            h: cfg.in_fg.block_h as u16,
-        },
-        dst: Picture { base: dst, w: cfg.out.pic_w as u16, h: cfg.out.pic_h as u16 },
-        dst_block: Block {
-            x: cfg.out.block_offset_x as u16,
-            y: cfg.out.block_offset_y as u16,
-            w: cfg.in_bg.block_w as u16,
-            h: cfg.in_bg.block_h as u16,
-        },
-        fg_alpha: cfg.fg_alpha_fix_val as u8,
+        bg: bg_pic,
+        bg_block,
+        fg: fg_pic,
+        fg_block,
+        dst: dst_pic,
+        dst_block,
+        fg_alpha,
         fg_fmt: match cfg.in_fg.color_mode {
             BLEND_CM_A8 => Fmt::A8 { rgb: rgb888_to_565(cfg.fg_fix_rgb_val) },
             BLEND_CM_ARGB8888 => Fmt::Argb8888,
@@ -571,7 +604,9 @@ fn tally_blend(ok: bool) {
 /// is the only moment the DMA reads it. So C2M is dropped and the invalidate
 /// direction is honoured.
 ///
-/// SAFETY: `addr`..`addr + size` is a live buffer the caller owns.
+/// # Safety
+///
+/// `addr`..`addr + size` is a live buffer the caller owns.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn esp_cache_msync(addr: *mut c_void, size: usize, flags: i32) -> i32 {
     if addr.is_null() {

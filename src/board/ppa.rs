@@ -2,7 +2,7 @@
 //! PPA + 2D-DMA compose path. Parallel to LVGL software draw.
 //!
 //! Does not replace [`super::display::RgbPanel`]: paint here, present there.
-//! PPA fill and SRM move pixels through 2D-DMA; LCD_CAM still scans via AXI
+//! PPA fill and SRM move pixels through 2D-DMA; `LCD_CAM` still scans via AXI
 //! CH0.
 
 use core::{
@@ -20,7 +20,7 @@ use crate::board::{
     display::{FRAME_BYTES, cache_invalidate, cache_writeback},
 };
 
-/// 2D-DMA peri_sel (same IP as ESP32-P4).
+/// 2D-DMA `peri_sel` (same IP as ESP32-P4).
 const PERI_PPA_SRM: u8 = 1;
 const PERI_PPA_BLEND: u8 = 2;
 /// RGB565 → descriptor `pbyte` = 2.0 bytes/pixel.
@@ -88,12 +88,12 @@ const TX_CH: usize = 1;
 /// foreground.
 const TX_BG_CH: usize = 1;
 const TX_FG_CH: usize = 2;
-/// 2D-DMA peri_sel for the two blend source streams.
+/// 2D-DMA `peri_sel` for the two blend source streams.
 const PERI_PPA_BLEND_BG: u8 = 2;
 const PERI_PPA_BLEND_FG: u8 = 3;
 /// IDF `PPA_LL_SRM_DEFAULT_BLOCK_SIZE` — TX dscr-port block for RGB565.
 const SRM_PORT_BLK: u16 = 18;
-/// IDF SRM RX desc vb/hb: dummy (auto-writeback); 0 raises DESC_ERROR.
+/// IDF SRM RX desc vb/hb: dummy (auto-writeback); 0 raises `DESC_ERROR`.
 const SRM_RX_DUMMY: u16 = 2;
 
 static DONE_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
@@ -186,6 +186,11 @@ impl Diag {
 
 impl Ppa {
     /// Clock PPA + 2D-DMA, open AXI windows, bind EOF IRQ.
+    #[must_use]
+    #[expect(
+        clippy::new_without_default,
+        reason = "`new` powers up the PPA and 2D-DMA and binds their interrupts; a `Default` would hide that bring-up behind a call that reads as free"
+    )]
     pub fn new() -> Self {
         enable_clocks();
         init_dma2d();
@@ -200,6 +205,7 @@ impl Ppa {
     }
 
     /// Capture every register that says where a fill or SRM stalled.
+    #[must_use]
     pub fn diag(&self) -> Diag {
         let ppa = unsafe { &*esp32s31::PPA::PTR };
         let dma = unsafe { &*esp32s31::DMA2D::PTR };
@@ -240,7 +246,8 @@ impl Ppa {
         LAST_ERR.load(Ordering::Acquire)
     }
 
-    /// True when RX suc_eof or err_eof is latched.
+    /// True when RX `suc_eof` or `err_eof` is latched.
+    #[must_use]
     pub fn rx_eof(&self) -> bool {
         let dma = unsafe { &*esp32s31::DMA2D::PTR };
         (dma.in_int_raw_ch(RX_CH).read().bits() & 0b0110) != 0
@@ -261,47 +268,20 @@ impl Ppa {
         });
     }
 
-    /// Fill `block_w × block_h` at (`x`,`y`) in an `pic_w × pic_h` RGB565
-    /// picture.
-    pub fn fill(
-        &self,
-        pic: NonNull<u8>,
-        pic_w: u16,
-        pic_h: u16,
-        x: u16,
-        y: u16,
-        block_w: u16,
-        block_h: u16,
-        rgb565: u16,
-    ) {
+    /// Fill `block` of the RGB565 picture `pic`.
+    pub fn fill(&self, pic: Picture, block: Block, rgb565: u16) {
         // SAFETY: compose thread owns RX_DESC; DMA reads it after writeback.
         unsafe {
-            fill_desc(&mut *core::ptr::addr_of_mut!(RX_DESC), pic.as_ptr(), pic_w, pic_h, x, y, block_w, block_h);
+            fill_desc(&mut *core::ptr::addr_of_mut!(RX_DESC), pic, block);
             cache_writeback(core::ptr::addr_of!(RX_DESC).cast(), 64);
         }
-        start_fill(core::ptr::addr_of!(RX_DESC) as u32, block_w, block_h, rgb565);
+        start_fill(core::ptr::addr_of!(RX_DESC) as u32, block.w, block.h, rgb565);
     }
 
-    /// Scale-rotate-mirror `src` into a block of `dst`. `scale_*` are PPA
-    /// `(int, frac/16)` coefficients. `rot` is 0/1/2/3 → 0/90/180/270° CCW.
-    pub fn srm(
-        &self,
-        src: NonNull<u8>,
-        src_w: u16,
-        src_h: u16,
-        dst: NonNull<u8>,
-        dst_pic_w: u16,
-        dst_pic_h: u16,
-        dst_x: u16,
-        dst_y: u16,
-        dst_w: u16,
-        dst_h: u16,
-        rot: u8,
-        scale_x_int: u8,
-        scale_x_frac: u8,
-        scale_y_int: u8,
-        scale_y_frac: u8,
-    ) {
+    /// Scale-rotate-mirror the whole of `src` into `dst` at (`dst_x`,
+    /// `dst_y`). The output size is `src` scaled and rotated, so no block size
+    /// is taken. `rot` is 0/1/2/3 → 0/90/180/270° CCW.
+    pub fn srm(&self, src: Picture, dst: Picture, dst_x: u16, dst_y: u16, rot: u8, scale: Scale) {
         LAST_ERR.store(0, Ordering::Release);
         let ppa = unsafe { &*esp32s31::PPA::PTR };
         let dma = unsafe { &*esp32s31::DMA2D::PTR };
@@ -313,33 +293,27 @@ impl Ppa {
             w.srm_tx_cm().bits(CM_RGB565)
         });
         ppa.srm_scal_rotate().modify(|_, w| unsafe {
-            w.srm_scal_x_int().bits(scale_x_int);
-            w.srm_scal_x_frag().bits(scale_x_frac);
-            w.srm_scal_y_int().bits(scale_y_int);
-            w.srm_scal_y_frag().bits(scale_y_frac);
+            w.srm_scal_x_int().bits(scale.x_int);
+            w.srm_scal_x_frag().bits(scale.x_frac);
+            w.srm_scal_y_int().bits(scale.y_int);
+            w.srm_scal_y_frag().bits(scale.y_frac);
             w.srm_rotate_angle().bits(rot & 3);
             w.srm_mirror_x().clear_bit();
             w.srm_mirror_y().clear_bit()
         });
 
-        let _ = (dst_w, dst_h);
         unsafe {
-            fill_desc(&mut *core::ptr::addr_of_mut!(TX_DESC), src.as_ptr(), src_w, src_h, 0, 0, src_w, src_h);
+            fill_desc(&mut *core::ptr::addr_of_mut!(TX_DESC), src, Block { x: 0, y: 0, w: src.w, h: src.h });
             // IDF ppa_srm: RX vb/hb dummy 2; dest size is scale×rotate, not the
             // desc.
             fill_desc(
                 &mut *core::ptr::addr_of_mut!(RX_DESC),
-                dst.as_ptr(),
-                dst_pic_w,
-                dst_pic_h,
-                dst_x,
-                dst_y,
-                SRM_RX_DUMMY,
-                SRM_RX_DUMMY,
+                dst,
+                Block { x: dst_x, y: dst_y, w: SRM_RX_DUMMY, h: SRM_RX_DUMMY },
             );
             cache_writeback(core::ptr::addr_of!(TX_DESC).cast(), 64);
             cache_writeback(core::ptr::addr_of!(RX_DESC).cast(), 64);
-            cache_writeback(src.as_ptr(), src_w as usize * src_h as usize * 2);
+            cache_writeback(src.base.as_ptr(), src.w as usize * src.h as usize * 2);
         }
 
         reset_tx(dma, TX_CH);
@@ -406,28 +380,17 @@ fn start_fill(desc: u32, block_w: u16, block_h: u16, rgb565: u16) {
     ppa.blend_trans_mode().modify(|_, w| w.update().set_bit());
 }
 
-fn fill_desc(d: &mut Dma2dDesc, buf: *mut u8, pic_w: u16, pic_h: u16, x: u16, y: u16, block_w: u16, block_h: u16) {
-    fill_desc_fmt(d, buf, pic_w, pic_h, x, y, block_w, block_h, Fmt::Rgb565);
+fn fill_desc(d: &mut Dma2dDesc, pic: Picture, block: Block) {
+    fill_desc_fmt(d, pic, block, Fmt::Rgb565);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn fill_desc_fmt(
-    d: &mut Dma2dDesc,
-    buf: *mut u8,
-    pic_w: u16,
-    pic_h: u16,
-    x: u16,
-    y: u16,
-    block_w: u16,
-    block_h: u16,
-    fmt: Fmt,
-) {
+fn fill_desc_fmt(d: &mut Dma2dDesc, pic: Picture, block: Block, fmt: Fmt) {
     // w0: vb, hb, err=0, dma2d=1, suc_eof=1, owner=DMA
     // IDF fill/blend: SINGLE block (mode=0), dma2d_en, suc_eof, owner=DMA.
-    d.w0 = u32::from(block_h) | (u32::from(block_w) << 14) | (1 << 29) | (1 << 30) | (1 << 31);
-    d.w1 = u32::from(pic_h) | (u32::from(pic_w) << 14) | (fmt.pbyte() << 28);
-    d.w2 = u32::from(y) | (u32::from(x) << 14);
-    d.buffer = buf;
+    d.w0 = u32::from(block.h) | (u32::from(block.w) << 14) | (1 << 29) | (1 << 30) | (1 << 31);
+    d.w1 = u32::from(pic.h) | (u32::from(pic.w) << 14) | (fmt.pbyte() << 28);
+    d.w2 = u32::from(block.y) | (u32::from(block.x) << 14);
+    d.buffer = pic.base.as_ptr();
     d.next = core::ptr::null_mut();
 }
 
@@ -596,10 +559,11 @@ extern "C" fn ppa_irq() {
 
 /// Full-screen RGB565 fill helper.
 pub fn fill_screen(ppa: &Ppa, fb: NonNull<u8>, rgb565: u16) {
-    ppa.fill(fb, SCREEN_W, SCREEN_H, 0, 0, SCREEN_W, SCREEN_H, rgb565);
+    ppa.fill(Picture { base: fb, w: SCREEN_W, h: SCREEN_H }, Block { x: 0, y: 0, w: SCREEN_W, h: SCREEN_H }, rgb565);
 }
 
 /// Bytes in one scan framebuffer.
+#[must_use]
 pub const fn frame_bytes() -> usize {
     FRAME_BYTES
 }
@@ -618,6 +582,16 @@ pub struct Picture {
     pub base: NonNull<u8>,
     pub w: u16,
     pub h: u16,
+}
+
+/// SRM scale coefficients, per axis, as the `srm_scal_*` fields take them: an
+/// integer part and a fraction in sixteenths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scale {
+    pub x_int: u8,
+    pub x_frac: u8,
+    pub y_int: u8,
+    pub y_frac: u8,
 }
 
 /// Axis-aligned block inside a [`Picture`].
@@ -722,11 +696,13 @@ pub struct Queue {
 
 impl Queue {
     /// Take ownership of the engine and drive it from a ring.
+    #[must_use]
     pub fn new(ppa: Ppa) -> Self {
         Self { ppa }
     }
 
     /// The engine underneath, for diagnostics.
+    #[must_use]
     pub fn engine(&self) -> &Ppa {
         &self.ppa
     }
@@ -737,6 +713,7 @@ impl Queue {
     }
 
     /// True once the op behind `fence` has run.
+    #[must_use]
     pub fn is_complete(&self, fence: Fence) -> bool {
         self.completed() > fence.0
     }
@@ -755,6 +732,10 @@ impl Queue {
     }
 
     /// Queue one op. Starts the engine if it was idle.
+    ///
+    /// # Errors
+    ///
+    /// [`Full`] when every ring slot is still in flight.
     pub fn submit(&self, op: Op) -> Result<Fence, Full> {
         self.submit_batch(&[op])
     }
@@ -763,6 +744,12 @@ impl Queue {
     /// PPA registers so the hardware walks them without waking the CPU.
     ///
     /// Returns the fence of the *last* op: awaiting it awaits the whole batch.
+    ///
+    /// # Errors
+    ///
+    /// [`Full`] when the ring has fewer free slots than `ops` has entries, and
+    /// also when `ops` is empty, since there is then no op to fence. Nothing is
+    /// queued in either case.
     pub fn submit_batch(&self, ops: &[Op]) -> Result<Fence, Full> {
         if ops.is_empty() {
             return Err(Full);
@@ -797,11 +784,13 @@ impl Queue {
         }
 
         let idle = first == done;
-        SUBMITTED.store(first + ops.len() as u32, Ordering::Release);
+        // At most QUEUE_DEPTH, by the room check above.
+        let count = crate::usize_to_u32(ops.len());
+        SUBMITTED.store(first + count, Ordering::Release);
         if idle {
             start_slot(first as usize % QUEUE_DEPTH);
         }
-        Ok(Fence(first + ops.len() as u32 - 1))
+        Ok(Fence(first + count - 1))
     }
 }
 
@@ -872,7 +861,7 @@ fn start_blend(bg: u32, fg: u32, rx: u32, block_w: u16, block_h: u16, fg_alpha: 
         w.blend0_rx_alpha_inv().clear_bit();
         // mod 0 takes the source's own alpha; mod 1 substitutes a constant,
         // which is all an RGB565 source can offer.
-        w.blend1_rx_alpha_mod().bits(if fg_fmt.has_alpha() { 0 } else { 1 });
+        w.blend1_rx_alpha_mod().bits(u8::from(!fg_fmt.has_alpha()));
         w.blend1_rx_fix_alpha().bits(fg_alpha);
         w.blend1_rx_alpha_inv().clear_bit()
     });
@@ -891,24 +880,11 @@ fn start_blend(bg: u32, fg: u32, rx: u32, block_w: u16, block_h: u16, fg_alpha: 
 /// Fill in the 2D-DMA descriptors an op needs.
 fn write_op_desc(set: &mut DescSet, op: &Op) {
     match op {
-        Op::Fill { dst, block, .. } => {
-            fill_desc(&mut set.rx, dst.base.as_ptr(), dst.w, dst.h, block.x, block.y, block.w, block.h);
-        }
+        Op::Fill { dst, block, .. } => fill_desc(&mut set.rx, *dst, *block),
         Op::Blend { bg, bg_block, fg, fg_block, dst, dst_block, fg_fmt, .. } => {
-            fill_desc(&mut set.bg, bg.base.as_ptr(), bg.w, bg.h, bg_block.x, bg_block.y, bg_block.w, bg_block.h);
-            fill_desc_fmt(
-                &mut set.fg,
-                fg.base.as_ptr(),
-                fg.w,
-                fg.h,
-                fg_block.x,
-                fg_block.y,
-                fg_block.w,
-                fg_block.h,
-                *fg_fmt,
-            );
-            let d = dst_block;
-            fill_desc(&mut set.rx, dst.base.as_ptr(), dst.w, dst.h, d.x, d.y, d.w, d.h);
+            fill_desc(&mut set.bg, *bg, *bg_block);
+            fill_desc_fmt(&mut set.fg, *fg, *fg_block, *fg_fmt);
+            fill_desc(&mut set.rx, *dst, *dst_block);
         }
     }
 }

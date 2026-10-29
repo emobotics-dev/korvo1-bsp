@@ -113,7 +113,7 @@ const IDLE_RAW: u16 = 2345;
 
 /// Below this, no switch is closed. Half way between idle and the nearest
 /// level, so neither noise on the rail nor a slow release can cross it.
-const RELEASED_BELOW: u16 = (IDLE_RAW + LEVELS[0].1) / 2;
+const RELEASED_BELOW: u16 = u16::midpoint(IDLE_RAW, LEVELS[0].1);
 
 /// A conversion below this did not happen: the SAR reports ground as ~2198, so
 /// anything under it is not a measurement of the pad at all. Every other
@@ -144,7 +144,11 @@ impl Ladder {
     /// Nearest matching level rather than a chain of ranges: a systematic scale
     /// error shifts every level together, which nearest-match tolerates and
     /// fixed windows do not.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidSample`] when `raw` is below [`CONVERSION_FLOOR`], i.e. no
+    /// conversion of the pad took place.
     pub fn classify(&self, raw: u16) -> Result<Option<ButtonId>, InvalidSample> {
         if raw < CONVERSION_FLOOR {
             return Err(InvalidSample);
