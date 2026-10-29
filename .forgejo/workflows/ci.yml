@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# CI for korvo1-bsp: cross-compile the library and the LVGL example for
+# CI for korvo1-bsp: cross-compile and lint the library and the examples for
 # ESP32-S31 (riscv32imafc-unknown-none-elf).
 #
 # Runs inside registry:3000/emobotics/korvo1-bsp/korvo1-ci:v3 — this repo's
@@ -62,8 +62,20 @@ jobs:
       - name: Build lib
         run: cargo -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --features display,psram
 
+      # Every build below has a clippy step with the same features beside it.
+      # Only korvo1-bsp-build was ever linted, and the crate root's pedantic
+      # set had gathered 68 findings in the lib build alone. One step per
+      # build rather than one union run: features unify per invocation, so a
+      # lint that fires only without `console-serial` hides in the union.
+      # The builds stay — clippy does not link.
+      - name: Lint lib
+        run: cargo -Zbuild-std=core,alloc clippy --target riscv32imafc-unknown-none-elf --release --features display,psram -- -D warnings
+
       - name: Build example rgb_scanout
         run: cargo -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --example rgb_scanout --features ex-lvgl
+
+      - name: Lint example rgb_scanout
+        run: cargo -Zbuild-std=core,alloc clippy --target riscv32imafc-unknown-none-elf --release --example rgb_scanout --features ex-lvgl -- -D warnings
 
       # The two fixtures that make `korvo1-hil`'s hole and panic checks able to
       # fire at all. Built here so they cannot rot into tests nobody can run —
@@ -76,6 +88,14 @@ jobs:
               --example "$ex" --features ex-ppa
           done
 
+      - name: Lint console marker fixtures
+        run: |
+          for ex in console_flood console_panic; do
+            cargo -Zbuild-std=core,alloc clippy \
+              --target riscv32imafc-unknown-none-elf --release \
+              --example "$ex" --features ex-ppa -- -D warnings
+          done
+
       # `identity` did not compile at all until `korvo1-bsp-build` existed to
       # emit KORVO1_BSP_BUILD_MARK, and nothing would have noticed: no build in
       # this repo turned it on. This is that build. It also exercises the
@@ -83,6 +103,9 @@ jobs:
       # name here, which is where an over-wide hash would surface.
       - name: Build with the identity feature
         run: cargo -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --example console_flood --features ex-ppa,identity
+
+      - name: Lint with the identity feature
+        run: cargo -Zbuild-std=core,alloc clippy --target riscv32imafc-unknown-none-elf --release --example console_flood --features ex-ppa,identity -- -D warnings
 
       - name: Test korvo1-bsp-build
         working-directory: korvo1-bsp-build
