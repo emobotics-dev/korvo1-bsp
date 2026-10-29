@@ -107,6 +107,15 @@ jobs:
       - name: Lint with the identity feature
         run: cargo -Zbuild-std=core,alloc clippy --target riscv32imafc-unknown-none-elf --release --example console_flood --features ex-ppa,identity -- -D warnings
 
+      # No build turns on the monitor, and `monitor.rs` is shared byte for byte
+      # with m5stack-core, so a lint here is a lint there.
+      - name: Lint the monitor and its trace features
+        run: cargo -Zbuild-std=core,alloc clippy --target riscv32imafc-unknown-none-elf --release --features display,psram,rtos-trace,exec-trace -- -D warnings
+
+      # Every example at once, including the ones no step above builds.
+      - name: Lint every example
+        run: cargo -Zbuild-std=core,alloc clippy --target riscv32imafc-unknown-none-elf --release --examples --features ex-lvgl,ex-ppa,identity -- -D warnings
+
       - name: Test korvo1-bsp-build
         working-directory: korvo1-bsp-build
         run: |
