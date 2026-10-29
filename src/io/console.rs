@@ -177,7 +177,7 @@ fn drop_marker(n: usize) -> String<32> {
     // `markers::DROP` and so still veto the capture — which is the property
     // that matters. Nothing is done about an error because there is nothing
     // useful to do: this is the path that reports lost output.
-    let _ = write!(s, "{} {n}B]\n", markers::DROP);
+    let _ = writeln!(s, "{} {n}B]", markers::DROP);
     s
 }
 
@@ -337,6 +337,10 @@ fn filter_for(target: &str) -> LevelFilter {
 }
 
 #[cfg(feature = "console-serial")]
+#[expect(
+    clippy::expect_used,
+    reason = "the config is a constant 115 200 Bd that UART0 achieves, so an Err is a BSP defect to stop on at boot, not a runtime condition"
+)]
 fn install_serial(res: SerialResources) -> (ConsoleRx<'static>, ConsoleTxAsync<'static>) {
     let uart = Uart::new(res.uart, UartConfig::default().with_baudrate(115_200))
         .expect("UART0 console init")
@@ -516,6 +520,7 @@ fn flush_via_fifo() {
 pub unsafe fn flush_blocking() {}
 
 /// Bring the console up (`log` backend + transport + drain).
+#[must_use]
 pub fn install(spawner: embassy_executor::Spawner, cfg: Config) -> Console {
     init(cfg.filter);
     let console = {
@@ -532,9 +537,9 @@ pub fn install(spawner: embassy_executor::Spawner, cfg: Config) -> Console {
         #[cfg(not(feature = "console-serial"))]
         {
             let _ = &spawner;
-            match cfg.serial {
-                Some(res) => match res {},
-                None => {}
+            // `SerialResources` is uninhabited here, so this is never `Some`.
+            if let Some(res) = cfg.serial {
+                match res {}
             }
             Console {}
         }
@@ -689,7 +694,7 @@ pub struct PanicCrumb {
 fn reason_digest(s: &str) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for &b in s.as_bytes() {
-        h ^= b as u32;
+        h ^= u32::from(b);
         h = h.wrapping_mul(0x0100_0193);
     }
     h
@@ -701,8 +706,8 @@ fn write_panic_crumb(info: &core::panic::PanicInfo<'_>, msg: &str) {
     let mut crumb = [0u32; 4];
     crumb[CRUMB_MAGIC_IDX] = CRUMB_MAGIC;
     crumb[CRUMB_REASON_IDX] = reason_digest(msg);
-    crumb[CRUMB_FILE_PTR_IDX] = file_ptr as u32;
-    crumb[CRUMB_FILE_LEN_IDX] = file_len as u32;
+    crumb[CRUMB_FILE_PTR_IDX] = crate::usize_to_u32(file_ptr);
+    crumb[CRUMB_FILE_LEN_IDX] = crate::usize_to_u32(file_len);
     // Taking the raw pointer needs no `unsafe` in edition 2024; writing through
     // it does, so the block covers exactly the operation that earns it.
     let ptr = &raw mut PANIC_CRUMB;

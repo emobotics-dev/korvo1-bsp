@@ -19,7 +19,7 @@ pub struct Uart0Resources {
     pub rx: AnyPin<'static>,
 }
 
-/// RGB LCD pins + AXI DMA channel 0 (LCD is AXI peri_sel 0).
+/// RGB LCD pins + AXI DMA channel 0 (LCD is AXI `peri_sel` 0).
 pub struct LcdResources {
     pub data0: AnyPin<'static>,
     pub data1: AnyPin<'static>,
@@ -67,6 +67,17 @@ pub struct Board {
 impl Board {
     /// Wire the Korvo-1 pin map. Call once with the output of
     /// [`crate::board::init`].
+    ///
+    /// # Panics
+    ///
+    /// If I2C0 rejects its configuration. That configuration is constant, so
+    /// this is a defect in the BSP, met on the first boot, never a runtime
+    /// condition.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "I2C0's config is a constant 400 kHz with a 20-cycle bus timeout, both inside the controller's range, so ConfigError cannot arise at runtime"
+    )]
     pub fn split(peripherals: Peripherals) -> Self {
         let i2c0 = I2c::new(
             peripherals.I2C0,

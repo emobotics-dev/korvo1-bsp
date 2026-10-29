@@ -326,7 +326,7 @@ extern "C" fn render(arg: *mut c_void) {
             mark = Instant::now();
             log::info!(
                 "frame {frame}: fills_ok={ok}/{frame} blend ok={blend_ok} bad={blend_bad} {} fps underruns={}",
-                if ms > 0 { 100_000 / ms } else { 0 },
+                100_000u64.checked_div(ms).unwrap_or(0),
                 c.panel.underruns()
             );
         }
