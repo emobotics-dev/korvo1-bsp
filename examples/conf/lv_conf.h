@@ -108,7 +108,9 @@
 
 #define LV_USE_LOG 1
 #if LV_USE_LOG
-    #define LV_LOG_LEVEL LV_LOG_LEVEL_INFO
+    /* Warn, the normal level (logging.md §1). Info traces every widget it
+     * creates and overruns the console ring, losing the examples' own lines. */
+    #define LV_LOG_LEVEL LV_LOG_LEVEL_WARN
     #define LV_LOG_PRINTF 0
     #define LV_LOG_USE_TIMESTAMP 1
     #define LV_LOG_USE_FILE_LINE 1
