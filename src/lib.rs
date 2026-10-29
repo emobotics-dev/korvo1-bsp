@@ -39,6 +39,7 @@ pub mod mem;
 /// Board health: scheduling latency, heap regions, thread stacks.
 #[cfg(feature = "monitor")]
 pub mod monitor;
+pub mod stack;
 #[cfg(feature = "heap")]
 pub use {esp_alloc, esp_hal};
 
