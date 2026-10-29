@@ -41,6 +41,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # The crate root was never checked, only korvo1-bsp-build below — so a
+      # reformat that rustfmt.toml's pin called for could be lost in a merge
+      # and nothing noticed.
+      - name: Check formatting
+        run: cargo fmt --check
+
       - name: Point RISC-V bindgen at native libclang + gcc sysroot
         run: |
           mkdir -p /usr/lib64

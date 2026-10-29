@@ -281,7 +281,8 @@ extern "C" fn render(arg: *mut c_void) {
         // still be background and the opaque edge the source.
         if (51..=53).contains(&frame) {
             c.queue.engine().sync_out(fb, FRAME_BYTES);
-            // SAFETY: `fb` is the SCREEN_W x SCREEN_H RGB565 frame just composed.
+            // SAFETY: `fb` is the SCREEN_W x SCREEN_H RGB565 frame just
+            // composed.
             let px = unsafe {
                 core::slice::from_raw_parts(fb.as_ptr().cast::<u16>(), SCREEN_W as usize * SCREEN_H as usize)
             };

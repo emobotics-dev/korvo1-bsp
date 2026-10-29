@@ -76,8 +76,9 @@ async fn main(spawner: Spawner) {
     log::info!("console_flood: about to overrun the ring on purpose");
     Timer::after_millis(SETTLE_MS).await;
 
-    // No `.await` in this loop, deliberately. The drain task cannot be scheduled
-    // until it ends, so every byte past the first 4 KiB overwrites an older one.
+    // No `.await` in this loop, deliberately. The drain task cannot be
+    // scheduled until it ends, so every byte past the first 4 KiB overwrites an
+    // older one.
     for i in 0..FLOOD_LINES {
         log::info!("console_flood: line {i:04} padding padding padding padding");
     }

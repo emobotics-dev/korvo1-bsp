@@ -174,9 +174,9 @@ impl Ring {
 fn drop_marker(n: usize) -> String<32> {
     let mut s = String::new();
     // Infallible at this capacity, and a truncated marker would still contain
-    // `markers::DROP` and so still veto the capture — which is the property that
-    // matters. Nothing is done about an error because there is nothing useful to
-    // do: this is the path that reports lost output.
+    // `markers::DROP` and so still veto the capture — which is the property
+    // that matters. Nothing is done about an error because there is nothing
+    // useful to do: this is the path that reports lost output.
     let _ = write!(s, "{} {n}B]\n", markers::DROP);
     s
 }
@@ -588,11 +588,11 @@ pub fn on_panic(info: &core::panic::PanicInfo) -> ! {
     // Halting leaves the fault visible only to whoever was already watching the
     // console. Everyone else finds a board that is simply silent — and the
     // breadcrumb written above cannot help them either, because the only way to
-    // revive a halted board is an external `EN` pulse or a power cycle, and both
-    // are POWERON resets that clear LP SRAM. Measured on the rig: after an `EN`
-    // reset the crumb is gone and the next boot reports a clean start. So with a
-    // spin loop, `markers::PREV_PANIC` can never be emitted — which is how it
-    // came to be declared and never used.
+    // revive a halted board is an external `EN` pulse or a power cycle, and
+    // both are POWERON resets that clear LP SRAM. Measured on the rig: after an
+    // `EN` reset the crumb is gone and the next boot reports a clean start. So
+    // with a spin loop, `markers::PREV_PANIC` can never be emitted — which is
+    // how it came to be declared and never used.
     //
     // A software reset keeps the RTC domain powered, so the crumb survives and
     // the next boot reports it. Nothing is lost: the `[PANIC]` line has already
@@ -707,9 +707,10 @@ fn write_panic_crumb(info: &core::panic::PanicInfo<'_>, msg: &str) {
     // it does, so the block covers exactly the operation that earns it.
     let ptr = &raw mut PANIC_CRUMB;
     // SAFETY: the panic path is single-threaded and terminal — nothing else
-    // runs again in this boot. The only other access is `take_panic_breadcrumb`,
-    // at boot before any task is spawned. `ptr` is derived from a `static`, so
-    // it is aligned, non-null and valid for the whole program.
+    // runs again in this boot. The only other access is
+    // `take_panic_breadcrumb`, at boot before any task is spawned. `ptr` is
+    // derived from a `static`, so it is aligned, non-null and valid for the
+    // whole program.
     unsafe { ptr.write(crumb) };
 }
 

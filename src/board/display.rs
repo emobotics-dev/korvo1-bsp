@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! 800×480 RGB565 panel on LCD_CAM + AXI DMA.
 //!
-//! esp-hal 1.2 (the fork's `local-1.2`) does not yet expose LCD_CAM on ESP32-S31
-//! (`rgb_display` is `not_supported`). This module talks to the PAC
+//! esp-hal 1.2 (the fork's `local-1.2`) does not yet expose LCD_CAM on
+//! ESP32-S31 (`rgb_display` is `not_supported`). This module talks to the PAC
 //! (`LCD_CAM`, `AXI_DMA`, `HP_SYS_CLKRST`) until the HAL grows the driver.
 //!
 //! oxivgl scan-out: LVGL DIRECT into two PSRAM framebuffers;
@@ -79,8 +79,8 @@ impl FramePair {
 /// 23..27 MHz, Th 808..896, Tv 488..504, Tvw <= 8, Tvbp <= 12, Tvfp >= 4.
 ///
 /// Both totals sit at their maximum, the longest legal frame, which leaves the
-/// scan FIFO the most slack on the PSRAM bus the DMA shares with the CPU (32 MHz
-/// with the older, longer frame measured 29 underruns per 300 frames).
+/// scan FIFO the most slack on the PSRAM bus the DMA shares with the CPU (32
+/// MHz with the older, longer frame measured 29 underruns per 300 frames).
 const LCD_CLK_HZ: u32 = 160_000_000;
 /// `lcd_clkcnt_n` + 1: 26.67 MHz, the only divider of 160 MHz inside 23..27.
 const PCLK_DIV: u32 = 6;
@@ -175,13 +175,15 @@ impl RgbPanel {
         // `init_axi_dma_racey` (windows + AXI FSM). PAC writes without the
         // guard leave DATE = 0.
         let dma = Channel::new(lcd.dma);
-        // High deselects the SPI panel bus SUB3 does not use; see `LcdResources`.
+        // High deselects the SPI panel bus SUB3 does not use; see
+        // `LcdResources`.
         let disp = Output::new(lcd.disp, Level::High, OutputConfig::default());
         configure_lcd_cam();
 
         let p0 = frames.a.as_ptr();
         let p1 = frames.b.as_ptr();
-        // SAFETY: exclusive init; rings live for the program; DMA reads them after.
+        // SAFETY: exclusive init; rings live for the program; DMA reads them
+        // after.
         unsafe {
             let r0 = fill_ring(&mut *core::ptr::addr_of_mut!(DESCS0), p0);
             let r1 = fill_ring(&mut *core::ptr::addr_of_mut!(DESCS1), p1);
@@ -295,7 +297,8 @@ pub(crate) fn cache_writeback(addr: *const u8, size: usize) {
     unsafe extern "C" {
         fn Cache_WriteBack_Addr(map: u32, addr: u32, size: u32);
     }
-    // SAFETY: `addr`..`addr+size` is the live framebuffer, sprite, or descriptor.
+    // SAFETY: `addr`..`addr+size` is the live framebuffer, sprite, or
+    // descriptor.
     unsafe { Cache_WriteBack_Addr(CACHE_MAP_L1_DCACHE, addr as u32, size as u32) };
 }
 
@@ -332,8 +335,8 @@ unsafe fn start_axi_dma(ring: *mut DmaDesc) {
 }
 
 /// Reset the LCD FIFO and the scan channel and start the channel at `ring`'s
-/// first descriptor: ESP-IDF's `lcd_rgb_panel_start_transmission`, which is both
-/// the first start and the restart after an underrun.
+/// first descriptor: ESP-IDF's `lcd_rgb_panel_start_transmission`, which is
+/// both the first start and the restart after an underrun.
 ///
 /// # Safety
 ///
@@ -360,7 +363,8 @@ unsafe fn start_scan(ring: *mut DmaDesc) {
     });
     ch.out_link2().write(|w| unsafe { w.outlink_addr().bits(ring as u32) });
     ch.out_link1().modify(|_, w| w.outlink_start().set_bit());
-    // ESP-IDF waits for the first bytes to reach the FIFO before starting the LCD.
+    // ESP-IDF waits for the first bytes to reach the FIFO before starting the
+    // LCD.
     esp_hal::delay::Delay::new().delay_micros(1);
 }
 
@@ -406,9 +410,9 @@ extern "C" fn lcd_vsync_irq() {
     let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
     if lcd.lc_dma_int_raw().read().lcd_underrun_int_raw().bit_is_set() {
         UNDERRUNS.fetch_add(1, Ordering::Relaxed);
-        // The bytes the FIFO ran dry of are gone, so the stream is now that many
-        // pixels out of step with the sync counters and stays there. Restart the
-        // scan at a frame boundary, as ESP-IDF's RGB panel does.
+        // The bytes the FIFO ran dry of are gone, so the stream is now that
+        // many pixels out of step with the sync counters and stays there.
+        // Restart the scan at a frame boundary, as ESP-IDF's RGB panel does.
         NEED_RESTART.store(true, Ordering::Relaxed);
         lcd.lc_dma_int_clr().write(|w| w.lcd_underrun_int_clr().set_bit());
     }
@@ -417,7 +421,8 @@ extern "C" fn lcd_vsync_irq() {
     if NEED_RESTART.swap(false, Ordering::Relaxed) {
         let ring = CURRENT_RING.load(Ordering::Acquire);
         if !ring.is_null() {
-            // SAFETY: the rings live for the program, and the scan is between frames.
+            // SAFETY: the rings live for the program, and the scan is between
+            // frames.
             unsafe { start_scan(ring) };
             lcd.lcd_user().modify(|_, w| w.lcd_start().set_bit());
             RESTARTS.fetch_add(1, Ordering::Relaxed);
