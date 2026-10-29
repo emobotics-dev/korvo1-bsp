@@ -19,6 +19,10 @@
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
 use esp_rom_sys as _;
+// Feature-only: `rtos-trace` turns on esp-rtos's scheduler hooks, which
+// `monitor` implements; this crate names esp-rtos nowhere else.
+#[cfg(feature = "rtos-trace")]
+use esp_rtos as _;
 
 #[macro_use]
 mod fmt;
