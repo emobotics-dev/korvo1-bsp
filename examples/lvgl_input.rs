@@ -70,7 +70,7 @@ const MAX_IDLE_MS: u32 = 30;
 /// anyone reads off a label, and well under the panel's frame rate.
 const UPDATE_PERIOD: esp_hal::time::Duration = esp_hal::time::Duration::from_millis(100);
 
-/// LVGL refr period (`1000/fps`) must stay under one scan (~28 ms at 18 MHz).
+/// LVGL refr period (`1000/fps`) must stay under one scan (~17 ms at 59 Hz).
 const LVGL_CEILING_FPS: u32 = 60;
 
 #[unsafe(no_mangle)]
@@ -387,7 +387,7 @@ impl View for InputDemo {
     }
 }
 /// `ScanOut` over [`RgbPanel`]: present queues a vblank swap; wait takes the
-/// ISR semaphore. One vblank per loop is the fps clock (~35 Hz).
+/// ISR semaphore. One vblank per loop is the fps clock (59 Hz).
 struct RgbScanOut {
     panel: RgbPanel,
     sem: SemaphorePtr,
@@ -562,8 +562,10 @@ async fn main(spawner: Spawner) {
     // because nearly all code and every font is fetched over this bus.
     log::info!("flash fetch mode: {}", board::flash_fetch_mode().as_str());
 
-    let psram = mem::psram_map(board.psram);
-    let frames = FramePair::carve(psram).expect("two 800x480 RGB565 framebuffers");
+    // The rest of PSRAM goes on the heap: LVGL's draw layers (24 KiB each)
+    // do not fit the internal arena alongside everything else.
+    let psram = mem::psram_split(board.psram, FramePair::RESERVE).expect("PSRAM holds both framebuffers");
+    let frames = FramePair::carve(psram.private).expect("two 800x480 RGB565 framebuffers");
     let panel = RgbPanel::new(board.lcd, frames).expect("RGB panel init");
     let scan = RgbScanOut::leak(panel);
     SCAN.store(core::ptr::from_ref(scan).cast_mut(), Ordering::Release);

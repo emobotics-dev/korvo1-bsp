@@ -325,7 +325,8 @@ impl Ppa {
         let _ = (dst_w, dst_h);
         unsafe {
             fill_desc(&mut *core::ptr::addr_of_mut!(TX_DESC), src.as_ptr(), src_w, src_h, 0, 0, src_w, src_h);
-            // IDF ppa_srm: RX vb/hb dummy 2; dest size is scale×rotate, not the desc.
+            // IDF ppa_srm: RX vb/hb dummy 2; dest size is scale×rotate, not the
+            // desc.
             fill_desc(
                 &mut *core::ptr::addr_of_mut!(RX_DESC),
                 dst.as_ptr(),
@@ -440,7 +441,8 @@ fn enable_clocks() {
     clkrst.ppa_ctrl0().modify(|_, w| w.rst_en().set_bit());
     clkrst.ppa_ctrl0().modify(|_, w| w.rst_en().clear_bit());
     clkrst.ppa_ctrl0().modify(|_, w| w.force_norst().set_bit());
-    // Reset 0x06 = shut-down + lp_en. APB DATE still reads; the pixel SRAM is off.
+    // Reset 0x06 = shut-down + lp_en. APB DATE still reads; the pixel SRAM is
+    // off.
     let hp = unsafe { &*esp32s31::HP_SYS::PTR };
     hp.ppa_mem_lp_ctrl().modify(|_, w| unsafe {
         w.ppa_sprf_mem_force_ctrl().set_bit();
@@ -775,7 +777,8 @@ impl Queue {
 
         for (i, op) in ops.iter().enumerate() {
             let slot = ((first as usize) + i) % QUEUE_DEPTH;
-            // SAFETY: slot is beyond SUBMITTED, so the ISR cannot be reading it.
+            // SAFETY: slot is beyond SUBMITTED, so the ISR cannot be reading
+            // it.
             unsafe {
                 let ring = &mut *core::ptr::addr_of_mut!(RING);
                 ring[slot] = Some(*op);

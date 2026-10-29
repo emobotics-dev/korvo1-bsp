@@ -63,10 +63,11 @@ async fn main(spawner: Spawner) {
             filter: "info",
         },
     );
-    // THE line this example exists to produce on its SECOND boot. The first boot
-    // after a flash is clean, panics, and leaves the crumb; the reset after that
-    // reports it. That two-boot dance is the whole point — a `[PANIC]` line only
-    // helps someone who was watching, and this one does not need them to be.
+    // THE line this example exists to produce on its SECOND boot. The first
+    // boot after a flash is clean, panics, and leaves the crumb; the reset
+    // after that reports it. That two-boot dance is the whole point — a
+    // `[PANIC]` line only helps someone who was watching, and this one does not
+    // need them to be.
     if let Some(c) = crumb {
         log::warn!("{} @ {} (reason {:#010x})", console::markers::PREV_PANIC, c.location, c.reason);
     } else {

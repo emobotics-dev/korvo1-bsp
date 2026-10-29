@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! 800×480 RGB565 panel on LCD_CAM + AXI DMA.
 //!
-//! esp-hal 1.2 (the fork's `local-1.2`) does not yet expose LCD_CAM on ESP32-S31
-//! (`rgb_display` is `not_supported`). This module talks to the PAC
+//! esp-hal 1.2 (the fork's `local-1.2`) does not yet expose LCD_CAM on
+//! ESP32-S31 (`rgb_display` is `not_supported`). This module talks to the PAC
 //! (`LCD_CAM`, `AXI_DMA`, `HP_SYS_CLKRST`) until the HAL grows the driver.
 //!
 //! oxivgl scan-out: LVGL DIRECT into two PSRAM framebuffers;
@@ -46,11 +46,16 @@ unsafe impl Send for FramePair {}
 unsafe impl Sync for FramePair {}
 
 impl FramePair {
+    /// Bytes [`carve`](Self::carve) needs from any start address: both
+    /// buffers plus the worst-case alignment offset. The `reserve` to hand
+    /// `mem::psram_split`, so the rest of PSRAM stays on the heap.
+    pub const RESERVE: usize = FRAME_BYTES * 2 + Self::ALIGN - 1;
+    const ALIGN: usize = 64;
+
     /// Carve two [`FRAME_BYTES`] RGB565 buffers from mapped PSRAM, 64-byte
     /// aligned.
     pub fn carve(psram: &'static mut [MaybeUninit<u8>]) -> Result<Self, DisplayError> {
-        const ALIGN: usize = 64;
-        let off = psram.as_mut_ptr().align_offset(ALIGN);
+        let off = psram.as_mut_ptr().align_offset(Self::ALIGN);
         if psram.len() < off + FRAME_BYTES * 2 {
             return Err(DisplayError::Framebuffer);
         }
@@ -79,8 +84,8 @@ impl FramePair {
 /// 23..27 MHz, Th 808..896, Tv 488..504, Tvw <= 8, Tvbp <= 12, Tvfp >= 4.
 ///
 /// Both totals sit at their maximum, the longest legal frame, which leaves the
-/// scan FIFO the most slack on the PSRAM bus the DMA shares with the CPU (32 MHz
-/// with the older, longer frame measured 29 underruns per 300 frames).
+/// scan FIFO the most slack on the PSRAM bus the DMA shares with the CPU (32
+/// MHz with the older, longer frame measured 29 underruns per 300 frames).
 const LCD_CLK_HZ: u32 = 160_000_000;
 /// `lcd_clkcnt_n` + 1: 26.67 MHz, the only divider of 160 MHz inside 23..27.
 const PCLK_DIV: u32 = 6;
@@ -135,6 +140,8 @@ static UNDERRUNS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32:
 static NEED_RESTART: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Scan restarts since boot: how often an underrun's phase shift was undone.
 static RESTARTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Frame boundaries since boot: the scan rate the panel actually receives.
+static VBLANKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static VBLANK_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 static VBLANK_CTX: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -175,13 +182,15 @@ impl RgbPanel {
         // `init_axi_dma_racey` (windows + AXI FSM). PAC writes without the
         // guard leave DATE = 0.
         let dma = Channel::new(lcd.dma);
-        // High deselects the SPI panel bus SUB3 does not use; see `LcdResources`.
+        // High deselects the SPI panel bus SUB3 does not use; see
+        // `LcdResources`.
         let disp = Output::new(lcd.disp, Level::High, OutputConfig::default());
         configure_lcd_cam();
 
         let p0 = frames.a.as_ptr();
         let p1 = frames.b.as_ptr();
-        // SAFETY: exclusive init; rings live for the program; DMA reads them after.
+        // SAFETY: exclusive init; rings live for the program; DMA reads them
+        // after.
         unsafe {
             let r0 = fill_ring(&mut *core::ptr::addr_of_mut!(DESCS0), p0);
             let r1 = fill_ring(&mut *core::ptr::addr_of_mut!(DESCS1), p1);
@@ -267,6 +276,12 @@ impl RgbPanel {
         RESTARTS.load(Ordering::Relaxed)
     }
 
+    /// Frame boundaries since boot. Over a timed window this is the measured
+    /// scan rate, which [`REFRESH_HZ`] only computes from the configuration.
+    pub fn vblanks(&self) -> u32 {
+        VBLANKS.load(Ordering::Relaxed)
+    }
+
     /// ISR calls `hook(ctx)` after a queued present is scanned. `hook` must be
     /// ISR-safe (typically an RTOS semaphore give).
     pub fn set_vblank_hook(&self, hook: fn(*mut ()), ctx: *mut ()) {
@@ -295,7 +310,8 @@ pub(crate) fn cache_writeback(addr: *const u8, size: usize) {
     unsafe extern "C" {
         fn Cache_WriteBack_Addr(map: u32, addr: u32, size: u32);
     }
-    // SAFETY: `addr`..`addr+size` is the live framebuffer, sprite, or descriptor.
+    // SAFETY: `addr`..`addr+size` is the live framebuffer, sprite, or
+    // descriptor.
     unsafe { Cache_WriteBack_Addr(CACHE_MAP_L1_DCACHE, addr as u32, size as u32) };
 }
 
@@ -332,8 +348,8 @@ unsafe fn start_axi_dma(ring: *mut DmaDesc) {
 }
 
 /// Reset the LCD FIFO and the scan channel and start the channel at `ring`'s
-/// first descriptor: ESP-IDF's `lcd_rgb_panel_start_transmission`, which is both
-/// the first start and the restart after an underrun.
+/// first descriptor: ESP-IDF's `lcd_rgb_panel_start_transmission`, which is
+/// both the first start and the restart after an underrun.
 ///
 /// # Safety
 ///
@@ -360,7 +376,8 @@ unsafe fn start_scan(ring: *mut DmaDesc) {
     });
     ch.out_link2().write(|w| unsafe { w.outlink_addr().bits(ring as u32) });
     ch.out_link1().modify(|_, w| w.outlink_start().set_bit());
-    // ESP-IDF waits for the first bytes to reach the FIFO before starting the LCD.
+    // ESP-IDF waits for the first bytes to reach the FIFO before starting the
+    // LCD.
     esp_hal::delay::Delay::new().delay_micros(1);
 }
 
@@ -406,18 +423,20 @@ extern "C" fn lcd_vsync_irq() {
     let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
     if lcd.lc_dma_int_raw().read().lcd_underrun_int_raw().bit_is_set() {
         UNDERRUNS.fetch_add(1, Ordering::Relaxed);
-        // The bytes the FIFO ran dry of are gone, so the stream is now that many
-        // pixels out of step with the sync counters and stays there. Restart the
-        // scan at a frame boundary, as ESP-IDF's RGB panel does.
+        // The bytes the FIFO ran dry of are gone, so the stream is now that
+        // many pixels out of step with the sync counters and stays there.
+        // Restart the scan at a frame boundary, as ESP-IDF's RGB panel does.
         NEED_RESTART.store(true, Ordering::Relaxed);
         lcd.lc_dma_int_clr().write(|w| w.lcd_underrun_int_clr().set_bit());
     }
     lcd.lc_dma_int_clr().write(|w| w.lcd_vsync_int_clr().set_bit());
+    VBLANKS.fetch_add(1, Ordering::Relaxed);
 
     if NEED_RESTART.swap(false, Ordering::Relaxed) {
         let ring = CURRENT_RING.load(Ordering::Acquire);
         if !ring.is_null() {
-            // SAFETY: the rings live for the program, and the scan is between frames.
+            // SAFETY: the rings live for the program, and the scan is between
+            // frames.
             unsafe { start_scan(ring) };
             lcd.lcd_user().modify(|_, w| w.lcd_start().set_bit());
             RESTARTS.fetch_add(1, Ordering::Relaxed);
@@ -494,7 +513,7 @@ fn configure_lcd_cam() {
         lcd.lcd_misc().modify(|_, w| w.lcd_afifo_reset().clear_bit());
 
         // PAC: lcd_clk_sel 0/3 = no clock (reset is 0). CLK160 + /1 → LCD_CLK
-        // 160 MHz; PCLK = LCD_CLK / 9 ≈ 17.8 MHz. clk_en opens the reg gate.
+        // 160 MHz; PCLK = LCD_CLK / PCLK_DIV. clk_en opens the reg gate.
         lcd.lcd_clock().modify(|_, w| {
             w.clk_en().set_bit();
             w.lcd_clk_sel().bits(2);
@@ -507,6 +526,15 @@ fn configure_lcd_cam() {
             w.lcd_ck_out_edge().set_bit()
         });
 
+        // Three writes ESP-IDF's RGB bring-up makes are absent on purpose, each
+        // measured on the board (2026-10-29) rather than copied:
+        // - `lcd_dout_cyclelen` keeps its reset value 1: in RGB mode it does
+        //   not stretch pixels — the scan measures REFRESH_HZ with it;
+        // - HP_SYS `LCDCAM_MEM_LP_CTRL` resets to 0x06 (`lp_en` set) with
+        //   `force_ctrl` clear, i.e. under hardware control, where `lp_en` does
+        //   not apply;
+        // - `lcd_trans_buff_cfg` stays off: no underruns in spec, and at 32 MHz
+        //   it changed nothing outside scene-to-scene noise.
         lcd.lcd_user().modify(|_, w| {
             w.lcd_cmd().clear_bit();
             w.lcd_dummy().clear_bit();

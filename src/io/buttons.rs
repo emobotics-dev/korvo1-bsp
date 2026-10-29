@@ -228,7 +228,8 @@ impl Decoder {
                 let was_long = self.long_sent;
                 self.long_sent = false;
                 if was_long {
-                    // The long press was already reported; the release adds nothing.
+                    // The long press was already reported; the release adds
+                    // nothing.
                     return None;
                 }
                 if self.timing.multi_tap_ms == 0 {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! RGB scan-out: LVGL DIRECT into two PSRAM frames, swap at vblank.
 //!
-//! Render thread (prio 1): `timer_handler`, then one vblank. PCLK 18 MHz
-//! scans at ~35 Hz; that is the fps clock. Flush only queues the swap.
+//! Render thread (prio 1): `timer_handler`, then one vblank. The panel scans at
+//! `REFRESH_HZ` (59 Hz); that is the fps clock. Flush only queues the swap.
 #![no_std]
 #![no_main]
 #![feature(impl_trait_in_assoc_type)]
@@ -37,7 +37,7 @@ use static_cell::make_static;
 
 korvo1_bsp::app_desc!();
 
-/// LVGL refr period (`1000/fps`) must be < one scan (~28 ms at 18 MHz).
+/// LVGL refr period (`1000/fps`) must be < one scan (~17 ms at 59 Hz).
 const LVGL_CEILING_FPS: u32 = 60;
 /// App executor (`set_priority` takes usize). Above render so console stays
 /// live.
@@ -53,7 +53,7 @@ pub extern "C" fn korvo1_lv_assert_handler() {
 }
 
 /// `ScanOut` over [`RgbPanel`]: present queues a vblank swap; wait takes the
-/// ISR semaphore. One vblank per loop is the fps clock (~35 Hz).
+/// ISR semaphore. One vblank per loop is the fps clock (59 Hz).
 struct RgbScanOut {
     panel: RgbPanel,
     sem: SemaphorePtr,
@@ -109,9 +109,23 @@ impl ScanOut for RgbScanOut {
         // FIFO runs dry mid-frame (black band) and resumes out of phase.
         use core::sync::atomic::{AtomicU32, Ordering};
         static FRAMES: AtomicU32 = AtomicU32::new(0);
+        // Start of the current 600-frame window: vblank count, then time.
+        static WINDOW_VBLANKS: AtomicU32 = AtomicU32::new(0);
+        static WINDOW_US: AtomicU32 = AtomicU32::new(0);
         let n = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
         if n % 600 == 0 {
-            log::info!("frame {n}: scan underruns={}", self.panel.underruns());
+            let vblanks = self.panel.vblanks();
+            let now = Instant::now().duration_since_epoch().as_micros() as u32;
+            let dv = vblanks.wrapping_sub(WINDOW_VBLANKS.swap(vblanks, Ordering::Relaxed));
+            let dt = now.wrapping_sub(WINDOW_US.swap(now, Ordering::Relaxed)).max(1);
+            // Measured, not computed: stretched pixels would lower it.
+            let centi_hz = u64::from(dv) * 100_000_000 / u64::from(dt);
+            log::info!(
+                "frame {n}: scan underruns={} scan={}.{:02} Hz",
+                self.panel.underruns(),
+                centi_hz / 100,
+                centi_hz % 100
+            );
         }
     }
 
@@ -335,8 +349,10 @@ async fn main(spawner: Spawner) {
     // because nearly all code and every font is fetched over this bus.
     log::info!("flash fetch mode: {}", board::flash_fetch_mode().as_str());
 
-    let psram = mem::psram_map(board.psram);
-    let frames = FramePair::carve(psram).expect("two 800x480 RGB565 framebuffers");
+    // The rest of PSRAM goes on the heap: LVGL's draw layers (24 KiB each)
+    // do not fit the internal arena alongside everything else.
+    let psram = mem::psram_split(board.psram, FramePair::RESERVE).expect("PSRAM holds both framebuffers");
+    let frames = FramePair::carve(psram.private).expect("two 800x480 RGB565 framebuffers");
 
     let panel = RgbPanel::new(board.lcd, frames).expect("RGB panel init");
     let scan = RgbScanOut::leak(panel);
