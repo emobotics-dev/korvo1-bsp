@@ -11,7 +11,7 @@ pub mod ppa_lvgl;
 
 use esp_hal::{
     peripherals::{
-        CPU_CTRL, ECC, FROM_CPU_INTR0, FROM_CPU_INTR1, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR, Peripherals, WIFI,
+        CPU_CTRL, ECC, FLASH, FROM_CPU_INTR0, FROM_CPU_INTR1, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR, Peripherals, WIFI,
     },
     timer::AnyTimer,
 };
@@ -117,4 +117,14 @@ pub struct SystemResources<'a> {
     /// cannot reach it without stealing the singleton — which would hand out a
     /// second handle to a peripheral something else may already be driving.
     pub ecc: ECC<'a>,
+    /// Internal SPI flash — what `esp_storage::FlashStorage::new` takes, so a
+    /// consumer can persist settings in its own partition.
+    ///
+    /// Handed out rather than kept because the BSP has no opinion about what
+    /// belongs in flash. Note the cost that comes with it: on a dual-core part
+    /// an erase requires the other core to stop fetching from flash, so a write
+    /// parks it for tens of milliseconds. That is the caller's problem to
+    /// schedule, and it is why this is a peripheral rather than a convenience
+    /// method. Same field, same contract, as `m5stack-core`'s.
+    pub flash: FLASH<'a>,
 }
