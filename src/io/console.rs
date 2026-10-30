@@ -5,7 +5,11 @@
 //! over the serial transport. Baud is 115200 — the CP2102N default and what
 //! `espflash monitor` expects.
 
-use core::{cell::RefCell, fmt::Write as _};
+use core::{
+    cell::{RefCell, UnsafeCell},
+    fmt::Write as _,
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+};
 
 use embassy_sync::{
     blocking_mutex::{Mutex as BlockingMutex, raw::CriticalSectionRawMutex},
@@ -13,6 +17,7 @@ use embassy_sync::{
 };
 #[cfg(feature = "console-serial")]
 use embedded_io_async::Write as _;
+use esp_hal::system::Cpu;
 #[cfg(feature = "console-serial")]
 use esp_hal::{
     Async, Blocking,
@@ -169,16 +174,40 @@ impl Ring {
 /// only have the FIFO — without this needing to know which.
 ///
 /// The width is bounded by `usize::MAX` on this 32-bit target: the longest
-/// possible line is `[CONSOLE-DROP 4294967295B]\n`, 27 bytes.
+/// possible line is `[CONSOLE-DROP 4294967295B]\n`, 27 bytes. Formatted into
+/// the caller's buffer, which on the panic path is static: no marker is held
+/// on the stack that is reporting the loss.
 #[cfg(feature = "console-serial")]
-fn drop_marker(n: usize) -> String<32> {
-    let mut s = String::new();
+fn drop_marker(n: usize, out: &mut [u8; MARKER_CAP]) -> &[u8] {
+    let mut w = SliceWriter { buf: out, len: 0 };
     // Infallible at this capacity, and a truncated marker would still contain
     // `markers::DROP` and so still veto the capture — which is the property
     // that matters. Nothing is done about an error because there is nothing
     // useful to do: this is the path that reports lost output.
-    let _ = writeln!(s, "{} {n}B]", markers::DROP);
-    s
+    let _ = writeln!(w, "{} {n}B]", markers::DROP);
+    let len = w.len;
+    &out[..len]
+}
+
+/// Room for [`drop_marker`]'s longest line.
+#[cfg(feature = "console-serial")]
+const MARKER_CAP: usize = 32;
+
+/// `fmt::Write` into a fixed slice, dropping what does not fit.
+#[cfg(feature = "console-serial")]
+struct SliceWriter<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+#[cfg(feature = "console-serial")]
+impl core::fmt::Write for SliceWriter<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let n = s.len().min(self.buf.len() - self.len);
+        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+        Ok(())
+    }
 }
 
 /// `fmt::Write` straight into the ring, so a message of any length gets out in
@@ -190,6 +219,100 @@ impl core::fmt::Write for RingWriter {
         RING.lock(|r| r.borrow_mut().push(s.as_bytes()));
         Ok(())
     }
+}
+
+// ---- per-context line buffers: no line is ever on a caller's stack ----
+
+/// A buffer one context at a time may hold. A logger call reaches every stack
+/// on the board, interrupt handlers' included, so a line held there costs each
+/// of them [`LINE_CAP`]; these buffers are static instead (`m5stack-core`'s
+/// console has the same).
+struct Claimed<T> {
+    /// Set by the context holding `buf`. Found set: a `Display` that logs, or a
+    /// higher interrupt level preempting one that holds it.
+    busy: AtomicBool,
+    buf: UnsafeCell<T>,
+}
+
+// SAFETY: `buf` is only touched by the context that set `busy`.
+unsafe impl<T: Send> Sync for Claimed<T> {}
+
+impl<T> Claimed<T> {
+    const fn new(buf: T) -> Self {
+        Self { busy: AtomicBool::new(false), buf: UnsafeCell::new(buf) }
+    }
+
+    /// `f` on the buffer, or `None` if another context holds it.
+    fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        if self.busy.swap(true, Ordering::Acquire) {
+            return None;
+        }
+        // SAFETY: `busy` was clear, so no other context holds the buffer.
+        let r = f(unsafe { &mut *self.buf.get() });
+        self.busy.store(false, Ordering::Release);
+        Some(r)
+    }
+}
+
+/// One context's line, formatted before it is copied into the ring.
+type Slot = Claimed<String<LINE_CAP>>;
+
+/// Thread context and level-1 handlers: one line per core, because a thread
+/// masks level 1 while it formats, so neither can take the line from the other.
+static LOW: [Slot; Cpu::COUNT] = [const { Slot::new(String::new()) }; Cpu::COUNT];
+/// Every higher level: a level that preempts one formatting here finds the
+/// line taken.
+static HIGH: [Slot; Cpu::COUNT] = [const { Slot::new(String::new()) }; Cpu::COUNT];
+
+/// Written in place of a line whose context found its buffer taken.
+pub const NESTED_MARK: &str = "[CONSOLE-NESTED]\n";
+static NESTED: AtomicU32 = AtomicU32::new(0);
+
+/// Lines replaced by [`NESTED_MARK`] since boot.
+pub fn nested_lines() -> u32 {
+    NESTED.load(Ordering::Relaxed)
+}
+
+/// The CLIC's encoding of interrupt level 1, the lowest a level field can
+/// hold for an interrupt and what `mintthresh` takes to mask level 1
+/// (esp-hal's `clic.rs`).
+const CLIC_LEVEL_1: usize = 0x1F;
+
+/// `f` on the calling context's line buffer, or `None` if it is taken.
+///
+/// The context is the level of the handler running, `mintstatus.mil`: 0 in a
+/// thread, also inside a critical section (that raises `mintthresh`, not
+/// `mil`). A thread masks level 1 while it formats, which also holds off
+/// esp-rtos's task switch, so neither can take its line.
+fn with_line<R>(f: impl FnOnce(&mut String<LINE_CAP>) -> R) -> Option<R> {
+    let core = Cpu::current() as usize;
+    let status: usize;
+    // SAFETY: reads `mintstatus` (0xfb1), touches no memory.
+    unsafe { core::arch::asm!("csrr {0}, 0xfb1", out(reg) status, options(nomem, nostack)) };
+    match clic_level((status >> 24) & 0xFF) {
+        0 => {
+            let saved: usize;
+            // SAFETY: reads `mintthresh` (0x347), touches no memory.
+            unsafe { core::arch::asm!("csrr {0}, 0x347", out(reg) saved, options(nomem, nostack)) };
+            // Only ever raised, and restored as it was: a critical section's
+            // higher threshold stays in force.
+            let masked = saved.max(CLIC_LEVEL_1);
+            // SAFETY: raises the threshold to mask level 1, restored below.
+            unsafe { core::arch::asm!("csrw 0x347, {0}", in(reg) masked, options(nomem, nostack)) };
+            let r = LOW[core].with(f);
+            // SAFETY: restores the threshold read above.
+            unsafe { core::arch::asm!("csrw 0x347, {0}", in(reg) saved, options(nomem, nostack)) };
+            r
+        }
+        1 => LOW[core].with(f),
+        _ => HIGH[core].with(f),
+    }
+}
+
+/// The interrupt level a CLIC level field encodes, 0 for none, decoded as
+/// esp-hal's `clic.rs` `bits_to_prio` does.
+const fn clic_level(bits: usize) -> usize {
+    if bits < CLIC_LEVEL_1 { 0 } else { (bits >> 5) + 1 }
 }
 
 struct Logger;
@@ -211,16 +334,22 @@ impl Log for Logger {
         if !self.enabled(record.metadata()) {
             return;
         }
-        // Format WITHOUT the newline, then guarantee termination: at 160 bytes
-        // `writeln!` dropped the `\n` first, so an over-long record merged into
-        // the next one. `m5stack-core` states the same rule.
-        let mut line: String<LINE_CAP> = String::new();
-        let _ = write!(line, "{}: {}", record.level(), record.args());
-        while line.len() + 1 > LINE_CAP {
-            let _ = line.pop();
+        let pushed = with_line(|line| {
+            // Format WITHOUT the newline, then guarantee termination: at 160
+            // bytes `writeln!` dropped the `\n` first, so an over-long record
+            // merged into the next one. `m5stack-core` states the same rule.
+            line.clear();
+            let _ = write!(line, "{}: {}", record.level(), record.args());
+            while line.len() + 1 > LINE_CAP {
+                let _ = line.pop();
+            }
+            let _ = line.push('\n');
+            RING.lock(|r| r.borrow_mut().push(line.as_bytes()));
+        });
+        if pushed.is_none() {
+            NESTED.fetch_add(1, Ordering::Relaxed);
+            RING.lock(|r| r.borrow_mut().push(NESTED_MARK.as_bytes()));
         }
-        let _ = line.push('\n');
-        RING.lock(|r| r.borrow_mut().push(line.as_bytes()));
         DRAIN.signal(());
     }
 
@@ -359,7 +488,9 @@ async fn drain_task() -> ! {
         // `flush_blocking` can then have it whenever this task is parked, which
         // is exactly when the executor is stuck and the console matters most.
         let Some(TxCell(mut tx)) = TX.lock(|t| t.borrow_mut().take()) else { continue };
+        // In this task's static storage, not on a stack.
         let mut tmp = [0u8; 256];
+        let mut mark = [0u8; MARKER_CAP];
         loop {
             // Taken together under one lock, so the count belongs to the bytes
             // that follow it: `lost` is what was discarded from in FRONT of
@@ -373,7 +504,7 @@ async fn drain_task() -> ! {
             if lost > 0 {
                 // Around the ring, not through it, and BEFORE the surviving
                 // bytes — the loss happened at that point in the stream.
-                let _ = tx.write_all(drop_marker(lost).as_bytes()).await;
+                let _ = tx.write_all(drop_marker(lost, &mut mark)).await;
             }
             if n == 0 {
                 break;
@@ -422,7 +553,6 @@ pub unsafe fn flush_blocking() {
         flush_via_fifo();
         return;
     };
-    let mut tmp = [0u8; 256];
     // Writes `bytes` with the same give-up rule as the ring drain below: the
     // bytes are already out of the ring, so a refusing transmitter costs this
     // chunk rather than hanging a panic path forever.
@@ -435,21 +565,26 @@ pub unsafe fn flush_blocking() {
             }
         }
     };
-    loop {
-        let (lost, n) = RING.lock(|r| {
-            let mut r = r.borrow_mut();
-            (r.take_dropped(), r.pop_slice(&mut tmp))
-        });
-        if lost > 0 {
-            // A panic during a burst is exactly when the ring overruns, so this
-            // is the path where the marker is most likely to be needed.
-            push(&mut tx, drop_marker(lost).as_bytes());
+    // Taken only by the other core's panic, which then leaves the drain to
+    // this one.
+    let _ = FLUSH.with(|f| {
+        loop {
+            let (lost, n) = RING.lock(|r| {
+                let mut r = r.borrow_mut();
+                (r.take_dropped(), r.pop_slice(&mut f.chunk))
+            });
+            if lost > 0 {
+                // A panic during a burst is exactly when the ring overruns, so
+                // this is the path where the marker is most likely to be
+                // needed.
+                push(&mut tx, drop_marker(lost, &mut f.mark));
+            }
+            if n == 0 {
+                break;
+            }
+            push(&mut tx, &f.chunk[..n]);
         }
-        if n == 0 {
-            break;
-        }
-        push(&mut tx, &tmp[..n]);
-    }
+    });
     // No `tx.flush()`: the driver's flush waits for transmit-done without a
     // bound, and from the second core it never returns -- a panic there then
     // hung the board after its message. The panic path drains the FIFO with a
@@ -473,7 +608,6 @@ fn flush_via_fifo() {
     // SAFETY: the console owns UART0 for the life of the program, and this
     // runs only when its driver handle is unreachable.
     let uart = unsafe { &*esp32s31::UART0::PTR };
-    let mut tmp = [0u8; 256];
     // `false` means the transmitter would not take the byte within the spin
     // budget, and the caller must give up rather than keep feeding a wedged
     // FIFO. Returning it rather than `return`ing from inside the loop is what
@@ -493,22 +627,35 @@ fn flush_via_fifo() {
         }
         true
     };
-    loop {
-        let (lost, n) = RING.lock(|r| {
-            let mut r = r.borrow_mut();
-            (r.take_dropped(), r.pop_slice(&mut tmp))
-        });
-        if lost > 0 && !push(drop_marker(lost).as_bytes()) {
-            return;
+    let _ = FLUSH.with(|f| {
+        loop {
+            let (lost, n) = RING.lock(|r| {
+                let mut r = r.borrow_mut();
+                (r.take_dropped(), r.pop_slice(&mut f.chunk))
+            });
+            if lost > 0 && !push(drop_marker(lost, &mut f.mark)) {
+                return;
+            }
+            if n == 0 {
+                break;
+            }
+            if !push(&f.chunk[..n]) {
+                return;
+            }
         }
-        if n == 0 {
-            break;
-        }
-        if !push(&tmp[..n]) {
-            return;
-        }
-    }
+    });
 }
+
+/// What a blocking drain moves through: static, so the panic path that needs
+/// it holds nothing on the stack it is reporting from.
+#[cfg(feature = "console-serial")]
+struct FlushBuf {
+    chunk: [u8; 256],
+    mark: [u8; MARKER_CAP],
+}
+
+#[cfg(feature = "console-serial")]
+static FLUSH: Claimed<FlushBuf> = Claimed::new(FlushBuf { chunk: [0; 256], mark: [0; MARKER_CAP] });
 
 /// No serial transport: nothing to flush.
 ///
@@ -566,9 +713,14 @@ pub fn on_panic(info: &core::panic::PanicInfo) -> ! {
     // A short `String` here rather than the ring: this is the digest input, and
     // it only has to identify the fault, not carry it. The ring still gets the
     // full message immediately below.
-    let mut digest_src: String<160> = String::new();
-    let _ = write!(digest_src, "{info}");
-    write_panic_crumb(info, digest_src.as_str());
+    //
+    // The first panic owns it. A second, on the other core or raised inside
+    // the first one's formatting, keeps the first one's crumb.
+    let _ = PANIC_DIGEST.with(|digest_src| {
+        digest_src.clear();
+        let _ = write!(digest_src, "{info}");
+        write_panic_crumb(info, digest_src.as_str());
+    });
 
     // Straight into the ring, not via a fixed `String`. A panic message is
     // exactly the case where the tail matters -- an exception carries its name
@@ -611,6 +763,9 @@ pub fn on_panic(info: &core::panic::PanicInfo) -> ! {
     // DTR/RTS regardless of what the application is doing.
     esp_hal::system::software_reset()
 }
+
+/// The breadcrumb's digest input: never on the panicking stack.
+static PANIC_DIGEST: Claimed<String<160>> = Claimed::new(String::new());
 
 /// Spin until UART0's transmit FIFO has drained, or a bounded number of tries.
 ///
