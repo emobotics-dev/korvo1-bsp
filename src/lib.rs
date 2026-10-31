@@ -115,8 +115,10 @@ pub fn app_elf_sha256() -> &'static [u8; 32] {
     app_desc().app_elf_sha256()
 }
 
+/// Log the identity line (`identity: <mark> version=… app_elf_sha256=…`): at
+/// boot, and again when a console verb asks a running board which image it is.
 #[cfg(feature = "app-desc")]
-pub(crate) fn log_boot_identity() {
+pub fn log_boot_identity() {
     use core::fmt::Write as _;
 
     let desc = app_desc();

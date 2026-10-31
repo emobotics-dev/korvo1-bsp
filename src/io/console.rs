@@ -28,6 +28,11 @@ use esp_hal::{
 use heapless::String;
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
+#[cfg(feature = "console-serial")]
+pub use super::console_tap::Tap;
+#[cfg(feature = "console-serial")]
+use super::console_tap::TapSlot;
+
 /// Log-line prefixes the HIL greps for.
 pub mod markers {
     pub const IDENTITY: &str = "identity:";
@@ -76,6 +81,18 @@ pub struct Config {
 }
 
 static DRAIN: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// The registered second reader of what the drain writes.
+#[cfg(feature = "console-serial")]
+static TAP: TapSlot<CriticalSectionRawMutex> = TapSlot::new();
+
+/// Registers `tap` to receive everything the drain writes to the transmitter,
+/// from the drain's next read on. Bytes the drain wrote before are not
+/// replayed.
+#[cfg(feature = "console-serial")]
+pub fn set_tap(tap: &'static dyn Tap) {
+    TAP.set(tap);
+}
 
 /// The TX half, parked between writes.
 ///
@@ -504,11 +521,14 @@ async fn drain_task() -> ! {
             if lost > 0 {
                 // Around the ring, not through it, and BEFORE the surviving
                 // bytes — the loss happened at that point in the stream.
-                let _ = tx.write_all(drop_marker(lost, &mut mark)).await;
+                let marker = drop_marker(lost, &mut mark);
+                TAP.feed(marker);
+                let _ = tx.write_all(marker).await;
             }
             if n == 0 {
                 break;
             }
+            TAP.feed(&tmp[..n]);
             let _ = tx.write_all(&tmp[..n]).await;
         }
         TX.lock(|t| *t.borrow_mut() = Some(TxCell(tx)));
