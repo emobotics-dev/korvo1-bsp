@@ -11,7 +11,8 @@ pub mod ppa_lvgl;
 
 use esp_hal::{
     peripherals::{
-        CPU_CTRL, ECC, FLASH, FROM_CPU_INTR0, FROM_CPU_INTR1, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR, Peripherals, WIFI,
+        AES, CPU_CTRL, ECC, FLASH, FROM_CPU_INTR0, FROM_CPU_INTR1, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR, Peripherals,
+        SHA, WIFI,
     },
     timer::AnyTimer,
 };
@@ -117,6 +118,11 @@ pub struct SystemResources<'a> {
     /// cannot reach it without stealing the singleton — which would hand out a
     /// second handle to a peripheral something else may already be driving.
     pub ecc: ECC<'a>,
+    /// The AES accelerator, handed out for the reason [`Self::ecc`] is: a
+    /// consumer that owns it cannot share it by accident.
+    pub aes: AES<'a>,
+    /// The SHA accelerator, the same way.
+    pub sha: SHA<'a>,
     /// Internal SPI flash — what `esp_storage::FlashStorage::new` takes, so a
     /// consumer can persist settings in its own partition.
     ///
