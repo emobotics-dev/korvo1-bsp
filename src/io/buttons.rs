@@ -7,7 +7,7 @@
 
 use esp_hal::{
     Async,
-    analog::adc::{Adc, AdcConfig, AdcPin, Attenuation},
+    analog::adc::{self, Adc, AdcConfig, AdcPin, Attenuation},
     peripherals::{ADC1, GPIO42},
 };
 
@@ -331,33 +331,37 @@ pub struct ButtonResources {
 
 impl ButtonResources {
     /// Take the ladder with the default timing ([`ButtonTiming::multi_tap`]).
-    #[must_use]
-    pub fn into_buttons(self) -> Buttons {
+    ///
+    /// # Errors
+    /// The ADC driver refused the unit.
+    pub fn into_buttons(self) -> Result<Buttons, adc::Error> {
         self.into_buttons_with_timing(ButtonTiming::default())
     }
 
     /// Take the ladder with explicit press-decoding timing. Pass
     /// [`ButtonTiming::immediate_single_press`] to trade multi-tap counting for
     /// latency, which is what an encoder mapping wants.
-    #[must_use]
-    pub fn into_buttons_with_timing(self, timing: ButtonTiming) -> Buttons {
+    ///
+    /// # Errors
+    /// The ADC driver refused the unit.
+    pub fn into_buttons_with_timing(self, timing: ButtonTiming) -> Result<Buttons, adc::Error> {
         let mut config = AdcConfig::new();
         // The S31 SAR has a single fixed attenuation, so this argument has no
         // effect; the signature requires one.
         let pin = config.enable_pin(self.pin, Attenuation::_11dB);
-        Buttons {
+        Ok(Buttons {
             // Async, so a conversion is awaited on its completion interrupt.
             // The blocking read spins on the done flag, and this driver is
             // polled from a task - a spin there stalls every other task on the
             // executor for the duration of the conversion.
-            adc: Adc::new(self.adc, config).into_async(),
+            adc: Adc::new(self.adc, config)?.into_async(),
             pin,
             ladder: Ladder::new(),
             decoder: Decoder::new(timing),
             debounce: Debounce::new(),
             level_raw: 0,
             sample_raw: 0,
-        }
+        })
     }
 }
 
@@ -387,9 +391,12 @@ impl Buttons {
         // value alternates between the level and the idle rail, which decodes
         // as a burst of taps rather than one press.
         let _ = self.adc.read_oneshot(&mut self.pin).await;
-        let raw = self.adc.read_oneshot(&mut self.pin).await;
-        // An invalid conversion is not a release: keep the level and try again
-        // on the next sample, or a held button would decode as a burst of taps.
+        // A failed or invalid conversion is not a release: keep the level and
+        // try again on the next sample, or a held button would decode as a
+        // burst of taps.
+        let Ok(raw) = self.adc.read_oneshot(&mut self.pin).await else {
+            return (None, 1);
+        };
         let Ok(sample) = self.ladder.classify(raw) else {
             return (None, 1);
         };
@@ -438,7 +445,10 @@ impl Buttons {
     /// needs longer to settle than a couple of milliseconds, and how much
     /// longer is not established. Sample until it reads above the conversion
     /// floor rather than trusting the first answer.
-    pub async fn read_raw(&mut self) -> u16 {
+    ///
+    /// # Errors
+    /// The converter's, for a conversion that failed.
+    pub async fn read_raw(&mut self) -> Result<u16, adc::Error> {
         let _ = self.adc.read_oneshot(&mut self.pin).await;
         self.adc.read_oneshot(&mut self.pin).await
     }

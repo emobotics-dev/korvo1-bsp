@@ -544,7 +544,7 @@ async fn main(spawner: Spawner) {
     let p = board::init();
     let board = board::Board::split(p);
     mem::init_heap(mem::HeapProfile::Lvgl);
-    esp_rtos::start(board.system.timer0, board.system.swi0);
+    esp_rtos::start(board.system.timer0);
 
     let crumb = console::take_panic_breadcrumb();
     let _console = console::install(
@@ -582,7 +582,15 @@ async fn main(spawner: Spawner) {
     must_spawn!(spawner, touch_task(i2c));
     // Immediate single-press: the multi-tap window would otherwise delay every
     // press by 300 ms, which an encoder must not do.
-    must_spawn!(spawner, button_task(board.buttons.into_buttons_with_timing(ButtonTiming::immediate_single_press())));
+    must_spawn!(
+        spawner,
+        button_task(
+            board
+                .buttons
+                .into_buttons_with_timing(ButtonTiming::immediate_single_press())
+                .expect("ADC1 for the button ladder")
+        )
+    );
 
     let frames = make_static!(frames);
     esp_rtos::CurrentThreadHandle::get().set_priority(PRIO_APP);

@@ -331,7 +331,7 @@ async fn main(spawner: Spawner) {
     let p = board::init();
     let board = board::Board::split(p);
     mem::init_heap(mem::HeapProfile::Lvgl);
-    esp_rtos::start(board.system.timer0, board.system.swi0);
+    esp_rtos::start(board.system.timer0);
 
     let crumb = console::take_panic_breadcrumb();
     let _console = console::install(

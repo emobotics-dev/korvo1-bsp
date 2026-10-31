@@ -631,22 +631,22 @@ fn start_lcd() {
 /// `LCD_PCLK` / …). HAL `connect_to` selects that AF when the pad table
 /// matches; it does not force the GPIO matrix. Called from [`RgbPanel::new`].
 pub(crate) fn mux_lcd_pins(lcd: LcdResources) -> LcdResources {
-    connect_one(unsafe { lcd.data0.clone_unchecked() }, OutputSignal::LCD_DATA0);
-    connect_one(unsafe { lcd.data1.clone_unchecked() }, OutputSignal::LCD_DATA1);
-    connect_one(unsafe { lcd.data2.clone_unchecked() }, OutputSignal::LCD_DATA2);
-    connect_one(unsafe { lcd.data3.clone_unchecked() }, OutputSignal::LCD_DATA3);
-    connect_one(unsafe { lcd.data4.clone_unchecked() }, OutputSignal::LCD_DATA4);
-    connect_one(unsafe { lcd.data5.clone_unchecked() }, OutputSignal::LCD_DATA5);
-    connect_one(unsafe { lcd.data6.clone_unchecked() }, OutputSignal::LCD_DATA6);
-    connect_one(unsafe { lcd.data7.clone_unchecked() }, OutputSignal::LCD_DATA7);
-    connect_one(unsafe { lcd.data8.clone_unchecked() }, OutputSignal::LCD_DATA8);
-    connect_one(unsafe { lcd.data9.clone_unchecked() }, OutputSignal::LCD_DATA9);
-    connect_one(unsafe { lcd.data10.clone_unchecked() }, OutputSignal::LCD_DATA10);
-    connect_one(unsafe { lcd.data11.clone_unchecked() }, OutputSignal::LCD_DATA11);
-    connect_one(unsafe { lcd.data12.clone_unchecked() }, OutputSignal::LCD_DATA12);
-    connect_one(unsafe { lcd.data13.clone_unchecked() }, OutputSignal::LCD_DATA13);
-    connect_one(unsafe { lcd.data14.clone_unchecked() }, OutputSignal::LCD_DATA14);
-    connect_one(unsafe { lcd.data15.clone_unchecked() }, OutputSignal::LCD_DATA15);
+    connect_one(unsafe { lcd.data0.clone_unchecked() }, OutputSignal::LCD_DATA_0);
+    connect_one(unsafe { lcd.data1.clone_unchecked() }, OutputSignal::LCD_DATA_1);
+    connect_one(unsafe { lcd.data2.clone_unchecked() }, OutputSignal::LCD_DATA_2);
+    connect_one(unsafe { lcd.data3.clone_unchecked() }, OutputSignal::LCD_DATA_3);
+    connect_one(unsafe { lcd.data4.clone_unchecked() }, OutputSignal::LCD_DATA_4);
+    connect_one(unsafe { lcd.data5.clone_unchecked() }, OutputSignal::LCD_DATA_5);
+    connect_one(unsafe { lcd.data6.clone_unchecked() }, OutputSignal::LCD_DATA_6);
+    connect_one(unsafe { lcd.data7.clone_unchecked() }, OutputSignal::LCD_DATA_7);
+    connect_one(unsafe { lcd.data8.clone_unchecked() }, OutputSignal::LCD_DATA_8);
+    connect_one(unsafe { lcd.data9.clone_unchecked() }, OutputSignal::LCD_DATA_9);
+    connect_one(unsafe { lcd.data10.clone_unchecked() }, OutputSignal::LCD_DATA_10);
+    connect_one(unsafe { lcd.data11.clone_unchecked() }, OutputSignal::LCD_DATA_11);
+    connect_one(unsafe { lcd.data12.clone_unchecked() }, OutputSignal::LCD_DATA_12);
+    connect_one(unsafe { lcd.data13.clone_unchecked() }, OutputSignal::LCD_DATA_13);
+    connect_one(unsafe { lcd.data14.clone_unchecked() }, OutputSignal::LCD_DATA_14);
+    connect_one(unsafe { lcd.data15.clone_unchecked() }, OutputSignal::LCD_DATA_15);
     connect_one(unsafe { lcd.pclk.clone_unchecked() }, OutputSignal::LCD_PCLK);
     connect_one(unsafe { lcd.hsync.clone_unchecked() }, OutputSignal::LCD_H_SYNC);
     connect_one(unsafe { lcd.vsync.clone_unchecked() }, OutputSignal::LCD_V_SYNC);
