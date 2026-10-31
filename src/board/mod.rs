@@ -10,10 +10,7 @@ pub mod ppa;
 pub mod ppa_lvgl;
 
 use esp_hal::{
-    peripherals::{
-        AES, CPU_CTRL, ECC, FLASH, FROM_CPU_INTR0, FROM_CPU_INTR1, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR, Peripherals,
-        SHA, WIFI,
-    },
+    peripherals::{AES, CPU_CTRL, ECC, FLASH, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR, Peripherals, SHA, WIFI},
     timer::AnyTimer,
 };
 pub use korvo::Board;
@@ -100,8 +97,6 @@ pub fn flash_fetch_mode() -> FlashFetch {
 /// Chip-level system resources: executor timers, software interrupts, the
 /// second core, and the RTC domain.
 pub struct SystemResources<'a> {
-    pub swi0: FROM_CPU_INTR0<'a>,
-    pub swi1: FROM_CPU_INTR1<'a>,
     pub swi2: FROM_CPU_INTR2<'a>,
     pub swi3: FROM_CPU_INTR3<'a>,
     pub timer0: AnyTimer<'a>,
@@ -123,7 +118,7 @@ pub struct SystemResources<'a> {
     pub aes: AES<'a>,
     /// The SHA accelerator, the same way.
     pub sha: SHA<'a>,
-    /// Internal SPI flash — what `esp_storage::FlashStorage::new` takes, so a
+    /// Internal SPI flash — what `esp_hal::flash::Flash::new` takes, so a
     /// consumer can persist settings in its own partition.
     ///
     /// Handed out rather than kept because the BSP has no opinion about what

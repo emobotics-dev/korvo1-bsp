@@ -113,7 +113,7 @@ impl ScanOut for RgbScanOut {
         static WINDOW_VBLANKS: AtomicU32 = AtomicU32::new(0);
         static WINDOW_US: AtomicU32 = AtomicU32::new(0);
         let n = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
-        if n % 600 == 0 {
+        if n.is_multiple_of(600) {
             let vblanks = self.panel.vblanks();
             let now = Instant::now().duration_since_epoch().as_micros() as u32;
             let dv = vblanks.wrapping_sub(WINDOW_VBLANKS.swap(vblanks, Ordering::Relaxed));
@@ -331,7 +331,7 @@ async fn main(spawner: Spawner) {
     let p = board::init();
     let board = board::Board::split(p);
     mem::init_heap(mem::HeapProfile::Lvgl);
-    esp_rtos::start(board.system.timer0, board.system.swi0);
+    esp_rtos::start(board.system.timer0);
 
     let crumb = console::take_panic_breadcrumb();
     let _console = console::install(

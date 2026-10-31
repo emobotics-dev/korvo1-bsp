@@ -59,7 +59,7 @@ async fn main(spawner: Spawner) {
     let p = board::init();
     let b = board::Board::split(p);
     mem::init_heap(mem::HeapProfile::Default);
-    esp_rtos::start(b.system.timer0, b.system.swi0);
+    esp_rtos::start(b.system.timer0);
 
     let _console = console::install(
         spawner,

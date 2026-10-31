@@ -36,7 +36,7 @@ on:
 
 env:
   IMAGE: registry:3000/emobotics/korvo1-bsp/korvo1-ci
-  IMAGE_VERSION: v3
+  IMAGE_VERSION: v4
 
 jobs:
   build-push:

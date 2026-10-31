@@ -8,13 +8,6 @@
 # `apt-get`/`cargo install` is a throwaway probe; it is not real until it
 # survives `clco --build`.
 #
-# Deliberately NOT multi-stage, despite this repo having a CI image
-# (registry:3000/emobotics/korvo1-bsp/korvo1-ci) whose toolchain could be copied
-# in. That pattern exists to skip a 10-30 minute `espup install` of the Xtensa
-# rustc fork — and this project does not use it. Everything below is stock
-# nightly plus one GCC tarball, a few minutes total, so copying binaries between
-# two images and hoping their glibc agrees buys nothing and adds a failure mode.
-#
 # Keep the riscv32-esp-elf pin in lockstep with .forgejo/docker/Dockerfile, so
 # the compiler that builds firmware here is the one CI builds it with.
 FROM registry:3000/emobotics/claude-code:latest
@@ -43,18 +36,13 @@ RUN pip3 install --break-system-packages --no-cache-dir pypng lz4
 
 # ── Espressif RISC-V GCC + newlib ────────────────────────────────
 # The linker `.cargo/config.toml` names as CC for the target, and the newlib
-# sysroot bindgen needs. Pinned to the same IDF tools.json release CI uses
-# (esp-14.2.0_20241119) — a dev container compiling against different headers
-# from CI is a class of bug nobody enjoys finding.
-#
-# NOT the Xtensa `esp` rustc channel and no espup: the ESP32-S31 is RISC-V, and
-# stock nightly already carries riscv32imafc-unknown-none-elf.
-RUN curl -fsSL -o /tmp/riscv32-esp-elf.tar.xz \
-        https://github.com/espressif/crosstool-NG/releases/download/esp-14.2.0_20241119/riscv32-esp-elf-14.2.0_20241119-x86_64-linux-gnu.tar.xz && \
-    echo "7faaa86d272f3e43c233f8a5ffeba327673224a752c2eb72394655d5e7950000  /tmp/riscv32-esp-elf.tar.xz" | sha256sum -c && \
-    tar -C /opt -xJf /tmp/riscv32-esp-elf.tar.xz && \
-    rm /tmp/riscv32-esp-elf.tar.xz && \
-    test -x /opt/riscv32-esp-elf/bin/riscv32-esp-elf-gcc
+# sysroot bindgen needs. The same release CI uses.
+ARG RISCV_TAG=esp-16.1.0_20260609
+ARG RISCV_VERSION=16.1.0_20260609
+RUN curl -fsSL -o /tmp/riscv.tar.xz \
+        "https://github.com/espressif/crosstool-NG/releases/download/${RISCV_TAG}/riscv32-esp-elf-${RISCV_VERSION}-x86_64-linux-gnu.tar.xz" \
+    && tar -C /opt -xJf /tmp/riscv.tar.xz && rm /tmp/riscv.tar.xz \
+    && test -x /opt/riscv32-esp-elf/bin/riscv32-esp-elf-gcc
 
 # ── libclang for bindgen ─────────────────────────────────────────
 # clang derives its resource dir from dirname(LIBCLANG_PATH), so point at the
@@ -65,18 +53,18 @@ RUN llvm_lib="$(dirname "$(find /usr/lib -name 'libclang.so' -o -name 'libclang.
     ln -sfn "$llvm_lib" /opt/libclang
 
 # ── Rust toolchain ───────────────────────────────────────────────
-# The pinned nightly, rust-toolchain.toml's `channel`: bump the two together. `build-std` compiles core/alloc
-# from source, so `rust-src` is required and no prebuilt target std is used —
-# but the target is added anyway so host-side `cargo check --target` works
-# without build-std.
+# The `esp` toolchain, rust-toolchain.toml's `channel`, at the one release every
+# repo builds with: bump with the CI base image and rustfmt.toml. It builds the
+# RISC-V target's core/alloc from rust-src (`build-std`). Stable only builds
+# espup and espflash.
 USER claude
 ENV RUSTUP_HOME=/home/claude/.rustup \
     CARGO_HOME=/home/claude/.cargo \
     PATH="/home/claude/.cargo/bin:/opt/riscv32-esp-elf/bin:${PATH}"
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-    | sh -s -- -y --no-modify-path --default-toolchain nightly-2026-10-28 --profile minimal \
-    && rustup component add rustfmt clippy rust-src \
-    && rustup target add riscv32imafc-unknown-none-elf
+    | sh -s -- -y --no-modify-path --default-toolchain stable --profile minimal \
+    && cargo install espup --locked \
+    && espup install -t esp32s3 --toolchain-version 1.99.0.0 --export-file /dev/null
 
 # ── Flashing ─────────────────────────────────────────────────────
 # espflash from GIT, not crates.io: `--chip esp32s31` landed after the 4.5.0

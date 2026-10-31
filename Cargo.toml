@@ -104,7 +104,7 @@ korvo1-bsp-build = { path = "korvo1-bsp-build" }
 esp-backtrace        = { version = "0.20.0", features = ["esp32s31", "println"] }
 esp-println          = { version = "0.18.0", features = ["esp32s31", "log-04", "uart"], default-features = false }
 esp-rtos             = { version = "0.4.0", features = ["embassy", "esp32s31", "esp-radio"] }
-esp-radio-rtos-driver = { version = "0.4.0" }
+esp-radio-rtos-driver = { version = "0.4.2" }
 # oxivgl 0.9.2 from crates.io, the release on the esp-hal 1.2 stack: ScanOut +
 # `rtos-sem`. Exact, because `oxivgl-sys` (`links = "lv"`) must be the one this
 # version names; both halves come from the registry, so they cannot drift.
@@ -151,25 +151,23 @@ lto = "fat"
 opt-level = 3
 overflow-checks = true
 
-# The esp-hal family redirected to the emobotics fork, which is where the
-# ESP32-S31's Wi-Fi support lives: stock esp-hal marks `[device.wifi]`
-# `not_supported` for this chip and so generates no `peripherals::WIFI` at all.
+# The esp-hal family redirected to the emobotics fork's `local-main`: upstream
+# main plus the fixes we carry (the S31's SP-monitor stack guard among them).
 #
 # `[patch]` only takes effect at a workspace root, so this serves standalone
 # builds and tests of this crate and is ignored when it is consumed — the
 # application picks its own esp-hal. The version requirements above stay stock
 # crates.io so the crate remains publishable.
 [patch.crates-io]
-esp-hal                = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
-esp-alloc              = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
-esp-rtos               = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
-esp-rom-sys            = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
-esp-sync               = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
-esp-bootloader-esp-idf = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
-esp-metadata-generated = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
-esp-riscv-rt           = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
-esp-radio-rtos-driver  = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-1.2" }
-esp32s31               = { git = "https://github.com/emobotics-dev/esp-pacs.git", branch = "feature/esp32s31-radio-interrupts" }
+esp-hal                = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-main" }
+esp-alloc              = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-main" }
+esp-rtos               = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-main" }
+esp-rom-sys            = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-main" }
+esp-sync               = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-main" }
+esp-bootloader-esp-idf = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-main" }
+esp-metadata-generated = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-main" }
+esp-riscv-rt           = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-main" }
+esp-radio-rtos-driver  = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-main" }
 # oxivgl 0.9.2 cannot build its benchmark demo on `LV_STDLIB_CLIB`, which this
 # crate's examples use (E0428/E0425 in `oxivgl::demo`). Both halves pinned to the
 # head of the oxivgl PR that fixes it, one rev for `links = "lv"`; drop this once

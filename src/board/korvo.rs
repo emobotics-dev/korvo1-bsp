@@ -93,8 +93,6 @@ impl Board {
         let tg0 = TimerGroup::new(peripherals.TIMG0);
         let tg1 = TimerGroup::new(peripherals.TIMG1);
         let system = SystemResources {
-            swi0: peripherals.FROM_CPU_INTR0,
-            swi1: peripherals.FROM_CPU_INTR1,
             swi2: peripherals.FROM_CPU_INTR2,
             swi3: peripherals.FROM_CPU_INTR3,
             timer0: AnyTimer::from(tg0.timer0),

@@ -321,7 +321,7 @@ extern "C" fn render(arg: *mut c_void) {
         cpu_bar(fb, REF_BAR, MAGENTA);
         c.panel.present(fb);
         c.wait_vblank();
-        if frame % 100 == 0 {
+        if frame.is_multiple_of(100) {
             let ms = mark.elapsed().as_millis();
             mark = Instant::now();
             log::info!(
@@ -338,7 +338,7 @@ async fn main(spawner: Spawner) {
     let p = board::init();
     let board = board::Board::split(p);
     mem::init_heap(mem::HeapProfile::Lvgl);
-    esp_rtos::start(board.system.timer0, board.system.swi0);
+    esp_rtos::start(board.system.timer0);
 
     let crumb = console::take_panic_breadcrumb();
     let _console = console::install(

@@ -1,9 +1,9 @@
 # Matches the style this crate's sources were written in.
 #
 # `required_version` makes any other rustfmt refuse rather than rewrap comments
-# (`wrap_comments` differs between nightlies). It is the pinned toolchain's
+# (`wrap_comments` differs between rustfmt builds). It is the pinned toolchain's
 # (rust-toolchain.toml): bump the two together.
-required_version = "=1.11.0"
+required_version = "=1.10.0"
 max_width = 120
 use_small_heuristics = "Max"
 imports_granularity = "Crate"

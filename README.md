@@ -13,7 +13,7 @@ Public traits and bring-up follow [`m5stack-core`](http://forgejo:3000/emobotics
 - UART0 console via onboard CP2102N (GPIO58 TX, GPIO59 RX)
 - ES8389 codec, OV3660 DVP camera, 4-bit SDMMC — not yet in this crate
 
-Target: `riscv32imafc-unknown-none-elf`. Toolchain is stock nightly (not the Xtensa `esp` channel).
+Target: `riscv32imafc-unknown-none-elf`. Toolchain: `esp` 1.99.0.0, the same one every emobotics firmware repo builds with.
 
 ## Display / LVGL
 
