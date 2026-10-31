@@ -228,7 +228,7 @@ unsafe fn cpu_fill(base: NonNull<u8>, cfg: &FillConfig) {
         let px = unsafe { base.as_ptr().cast::<u16>().add(start) };
         let mut head = 0;
         // Align to a 4-byte boundary so the u32 stores are aligned.
-        if (px as usize) % 4 != 0 && run > 0 {
+        if !(px as usize).is_multiple_of(4) && run > 0 {
             // SAFETY: `head` is inside the run.
             unsafe { px.write(rgb) };
             head = 1;

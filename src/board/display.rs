@@ -573,13 +573,12 @@ fn configure_lcd_cam() {
 
         // Three writes ESP-IDF's RGB bring-up makes are absent on purpose, each
         // measured on the board (2026-10-29) rather than copied:
-        // - `lcd_dout_cyclelen` keeps its reset value 1: in RGB mode it does
-        //   not stretch pixels — the scan measures REFRESH_HZ with it;
-        // - HP_SYS `LCDCAM_MEM_LP_CTRL` resets to 0x06 (`lp_en` set) with
-        //   `force_ctrl` clear, i.e. under hardware control, where `lp_en` does
-        //   not apply;
-        // - `lcd_trans_buff_cfg` stays off: no underruns in spec, and at 32 MHz
-        //   it changed nothing outside scene-to-scene noise.
+        // - `lcd_dout_cyclelen` keeps its reset value 1: in RGB mode it does not
+        //   stretch pixels — the scan measures REFRESH_HZ with it;
+        // - HP_SYS `LCDCAM_MEM_LP_CTRL` resets to 0x06 (`lp_en` set) with `force_ctrl`
+        //   clear, i.e. under hardware control, where `lp_en` does not apply;
+        // - `lcd_trans_buff_cfg` stays off: no underruns in spec, and at 32 MHz it
+        //   changed nothing outside scene-to-scene noise.
         lcd.lcd_user().modify(|_, w| {
             w.lcd_cmd().clear_bit();
             w.lcd_dummy().clear_bit();

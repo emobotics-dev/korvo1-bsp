@@ -444,7 +444,7 @@ impl ScanOut for RgbScanOut {
         use core::sync::atomic::{AtomicU32, Ordering};
         static FRAMES: AtomicU32 = AtomicU32::new(0);
         let n = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
-        if n % 600 == 0 {
+        if n.is_multiple_of(600) {
             log::info!("frame {n}: scan underruns={}", self.panel.underruns());
         }
     }

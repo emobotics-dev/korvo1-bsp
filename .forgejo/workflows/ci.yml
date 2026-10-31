@@ -2,9 +2,9 @@
 # CI for korvo1-bsp: cross-compile and lint the library and the examples for
 # ESP32-S31 (riscv32imafc-unknown-none-elf).
 #
-# Runs inside registry:3000/emobotics/korvo1-bsp/korvo1-ci:v3 — this repo's
-# CI image (built by build-ci-image.yml). Native clang + nightly + rust-src
-# + the S31 target are baked; no rustup/apt at job time (containers.md §1).
+# Runs inside registry:3000/emobotics/korvo1-bsp/korvo1-ci:v4 — this repo's
+# CI image (built by build-ci-image.yml). The `esp` toolchain, native clang and
+# the RISC-V GCC are baked; no rustup/apt at job time (containers.md §1).
 # Bump the `:vN` tag here and IMAGE_VERSION in build-ci-image.yml together.
 #
 # Self-hosted `rust`/`esp32` runners. Image pull from the Forgejo registry
@@ -28,7 +28,7 @@ env:
   RUSTUP_HOME: /opt/rustup
   CARGO_HOME: /opt/cargo
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-  # The image must carry rust-toolchain.toml's dated nightly; never fetch one.
+  # The image must carry rust-toolchain.toml's toolchain; never fetch one.
   RUSTUP_AUTO_INSTALL: "0"
   GIT_TERMINAL_PROMPT: "0"
 
@@ -36,7 +36,7 @@ jobs:
   firmware-s31:
     name: Build (s31)
     runs-on: [rust, esp32]
-    container: registry:3000/emobotics/korvo1-bsp/korvo1-ci:v3
+    container: registry:3000/emobotics/korvo1-bsp/korvo1-ci:v4
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -135,7 +135,7 @@ jobs:
   hil-host:
     name: Harness (host)
     runs-on: [rust, esp32]
-    container: registry:3000/emobotics/korvo1-bsp/korvo1-ci:v3
+    container: registry:3000/emobotics/korvo1-bsp/korvo1-ci:v4
     defaults:
       run:
         working-directory: korvo1-hil
@@ -160,7 +160,7 @@ jobs:
     if: always()
     needs: [firmware-s31, hil-host]
     runs-on: [rust, esp32]
-    container: registry:3000/emobotics/korvo1-bsp/korvo1-ci:v3
+    container: registry:3000/emobotics/korvo1-bsp/korvo1-ci:v4
     steps:
       - name: Verify every leg succeeded
         env:

@@ -1,8 +1,5 @@
 [toolchain]
-# Dated, so every checkout builds and formats with one compiler: an undated
-# `nightly` resolves to whatever a container installed on its build day.
-# BUMP WITH: .forgejo/docker/Dockerfile, .devcontainer/Dockerfile, and the
-# `required_version` in every rustfmt.toml (CI checks the image agrees).
-channel = "nightly-2026-10-28"
-components = ["rust-src"]
-targets = ["riscv32imafc-unknown-none-elf"]
+# The `esp` toolchain, 1.99.0.0: the one release every target and repo builds
+# with. BUMP WITH: .forgejo/docker/Dockerfile's base image, .devcontainer/Dockerfile,
+# and `required_version` in rustfmt.toml.
+channel = "esp"

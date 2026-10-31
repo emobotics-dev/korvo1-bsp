@@ -321,7 +321,7 @@ extern "C" fn render(arg: *mut c_void) {
         cpu_bar(fb, REF_BAR, MAGENTA);
         c.panel.present(fb);
         c.wait_vblank();
-        if frame % 100 == 0 {
+        if frame.is_multiple_of(100) {
             let ms = mark.elapsed().as_millis();
             mark = Instant::now();
             log::info!(
