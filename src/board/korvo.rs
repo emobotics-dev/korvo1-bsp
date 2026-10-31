@@ -103,6 +103,8 @@ impl Board {
             lpwr: peripherals.LPWR,
             wifi: peripherals.WIFI,
             ecc: peripherals.ECC,
+            aes: peripherals.AES,
+            sha: peripherals.SHA,
             flash: peripherals.FLASH,
         };
 
