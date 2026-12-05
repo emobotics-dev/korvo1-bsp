@@ -392,9 +392,11 @@ unsafe fn start_axi_dma(ring: *mut DmaDesc) {
     unsafe { start_scan(ring) };
 }
 
-/// Reset the LCD FIFO and the scan channel and start the channel at `ring`'s
-/// first descriptor: ESP-IDF's `lcd_rgb_panel_start_transmission`, which is
-/// both the first start and the restart after an underrun.
+/// Stop the LCD and reset its timing, its FIFO and the scan channel, and start
+/// the channel at `ring`'s first descriptor: ESP-IDF's
+/// `lcd_rgb_panel_start_transmission`, which is both the first start and the
+/// restart after an underrun. The caller starts the LCD again ([`start_lcd`]):
+/// its sync counters and the pixel stream then begin at the same pixel.
 ///
 /// # Safety
 ///
@@ -402,6 +404,12 @@ unsafe fn start_axi_dma(ring: *mut DmaDesc) {
 unsafe fn start_scan(ring: *mut DmaDesc) {
     let lcd = unsafe { &*esp32s31::LCD_CAM::PTR };
     let axi = unsafe { &*esp32s31::AXI_DMA::PTR };
+    // ESP-IDF's `lcd_ll_stop` and `lcd_ll_reset`: a running LCD keeps its sync
+    // counters where the underrun left them, out of step with the new stream.
+    lcd.lcd_user().modify(|_, w| w.lcd_start().clear_bit());
+    lcd.lcd_user().modify(|_, w| w.lcd_update().set_bit());
+    lcd.lcd_user().modify(|_, w| w.lcd_reset().set_bit());
+    lcd.lcd_user().modify(|_, w| w.lcd_reset().clear_bit());
     lcd.lcd_misc().modify(|_, w| w.lcd_afifo_reset().set_bit());
     lcd.lcd_misc().modify(|_, w| w.lcd_afifo_reset().clear_bit());
 
@@ -434,14 +442,19 @@ unsafe fn start_scan(ring: *mut DmaDesc) {
 /// instead keeps the engine running: the ring being left flows into the new
 /// one, which loops on itself until the next present.
 fn switch_scan(ring: *mut DmaDesc) {
-    let current = CURRENT_RING.swap(ring, Ordering::AcqRel);
     let last = |base: *mut DmaDesc| base.wrapping_add(DESC_COUNT - 1);
     // SAFETY: both rings live for the program; the DMA only reads them, and a
     // patch it has already prefetched simply takes effect one frame later.
     unsafe {
-        // The target must loop on itself before anything flows into it.
+        // The target must loop on itself before anything flows into it, and
+        // before it is published: the underrun restart scans whatever ring
+        // `CURRENT_RING` names, and may preempt this between the two.
         (*last(ring)).next = ring;
         cache_writeback(last(ring).cast(), core::mem::size_of::<DmaDesc>());
+    }
+    let current = CURRENT_RING.swap(ring, Ordering::AcqRel);
+    // SAFETY: as above.
+    unsafe {
         if !current.is_null() && current != ring {
             (*last(current)).next = ring;
             cache_writeback(last(current).cast(), core::mem::size_of::<DmaDesc>());
@@ -483,7 +496,7 @@ extern "C" fn lcd_vsync_irq() {
             // SAFETY: the rings live for the program, and the scan is between
             // frames.
             unsafe { start_scan(ring) };
-            lcd.lcd_user().modify(|_, w| w.lcd_start().set_bit());
+            start_lcd();
             RESTARTS.fetch_add(1, Ordering::Relaxed);
         }
     }

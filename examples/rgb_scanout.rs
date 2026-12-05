@@ -3,6 +3,10 @@
 //!
 //! Render thread (prio 1): `timer_handler`, then one vblank. The panel scans at
 //! `REFRESH_HZ` (59 Hz); that is the fps clock. Flush only queues the swap.
+//!
+//! `SCANOUT_PCLK_DIV=5` at build time runs the pixel clock at 32 MHz, past the
+//! panel's window, where the scan FIFO underruns: the trigger for checking
+//! that a restart after an underrun brings the picture back in place.
 #![no_std]
 #![no_main]
 #![feature(impl_trait_in_assoc_type)]
@@ -355,6 +359,9 @@ async fn main(spawner: Spawner) {
     let frames = FramePair::carve(psram.private).expect("two 800x480 RGB565 framebuffers");
 
     let panel = RgbPanel::new(board.lcd, frames).expect("RGB panel init");
+    if let Some(div) = option_env!("SCANOUT_PCLK_DIV").and_then(|d| d.parse().ok()) {
+        panel.set_pclk_div(div);
+    }
     let scan = RgbScanOut::leak(panel);
     SCAN.store(core::ptr::from_ref(scan).cast_mut(), core::sync::atomic::Ordering::Release);
     set_scan_out(scan);
