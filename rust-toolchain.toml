@@ -1,5 +1,6 @@
 [toolchain]
-# The `esp` toolchain, 1.99.0.0: the one release every target and repo builds
-# with. BUMP WITH: .forgejo/docker/Dockerfile's base image, .devcontainer/Dockerfile,
-# and `required_version` in rustfmt.toml.
+# The `esp` toolchain, 1.100.0.0: the one release every target and repo builds
+# with, carried by ci-images' esp-ci (CI) and esp-dev (.devcontainer/Dockerfile).
+# BUMP WITH: their tags in .forgejo/workflows/ci.yml and .devcontainer/Dockerfile,
+# and `required_version` in the three rustfmt.toml files.
 channel = "esp"
