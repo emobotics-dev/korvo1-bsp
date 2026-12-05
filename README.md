@@ -13,7 +13,7 @@ Public traits and bring-up follow [`m5stack-core`](http://forgejo:3000/emobotics
 - UART0 console via onboard CP2102N (GPIO58 TX, GPIO59 RX)
 - ES8389 codec, OV3660 DVP camera, 4-bit SDMMC — not yet in this crate
 
-Target: `riscv32imafc-unknown-none-elf`. Toolchain: `esp` 1.99.0.0, the same one every emobotics firmware repo builds with.
+Target: `riscv32imafc-unknown-none-elf`. Toolchain: `esp` 1.100.0.0, the same one every emobotics firmware repo builds with (ci-images' esp-ci in CI, esp-dev in the devcontainer).
 
 ## Display / LVGL
 
@@ -35,8 +35,11 @@ esp-hal 1.2 (the fork's `local-1.2`) does not yet expose LCD_CAM on S31
 (`rgb_display` is `not_supported`). `board::display` talks to the PAC until the HAL grows that
 driver.
 
-LVGL is [`oxivgl`](http://forgejo:3000/emobotics/oxivgl) 0.9.2 from crates.io,
-the release on the esp-hal 1.2 stack. Scan-out comes in via `rtos-sem`.
+LVGL is [`oxivgl`](http://forgejo:3000/emobotics/oxivgl) 0.9.2, the release on
+the esp-hal 1.2 stack, patched to the git rev oxicharge pins until the release
+that follows it. Scan-out comes in via `rtos-sem`. Its C is compiled by the
+image's toolchain, which `ESP_TOOLCHAIN` names (`llvm`: esp-clang) — ci-images'
+esp-ci and esp-dev set it; the build refuses to guess without it.
 
 ## Build
 

@@ -2,7 +2,7 @@
 name = "korvo1-bsp"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 description = "Board support crate for the ESP32-S31-Korvo-1 EVK"
 repository = "http://forgejo:3000/emobotics/korvo1-bsp"
@@ -105,9 +105,9 @@ esp-backtrace        = { version = "0.20.0", features = ["esp32s31", "println"] 
 esp-println          = { version = "0.18.0", features = ["esp32s31", "log-04", "uart"], default-features = false }
 esp-rtos             = { version = "0.4.0", features = ["embassy", "esp32s31", "esp-radio"] }
 esp-radio-rtos-driver = { version = "0.4.2" }
-# oxivgl 0.9.2 from crates.io, the release on the esp-hal 1.2 stack: ScanOut +
-# `rtos-sem`. Exact, because `oxivgl-sys` (`links = "lv"`) must be the one this
-# version names; both halves come from the registry, so they cannot drift.
+# oxivgl 0.9.2, the release on the esp-hal 1.2 stack: ScanOut + `rtos-sem`. Exact,
+# because `oxivgl-sys` (`links = "lv"`) must be the one this version names. Both
+# halves are patched to one git rev below, so they cannot drift.
 oxivgl = { version = "=0.9.2", features = ["log-04", "rtos-sem"] }
 
 [[example]]
@@ -168,9 +168,10 @@ esp-bootloader-esp-idf = { git = "https://github.com/emobotics-dev/esp-hal.git",
 esp-metadata-generated = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-main" }
 esp-riscv-rt           = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-main" }
 esp-radio-rtos-driver  = { git = "https://github.com/emobotics-dev/esp-hal.git", branch = "local-main" }
-# oxivgl 0.9.2 cannot build its benchmark demo on `LV_STDLIB_CLIB`, which this
-# crate's examples use (E0428/E0425 in `oxivgl::demo`). Both halves pinned to the
-# head of the oxivgl PR that fixes it, one rev for `links = "lv"`; drop this once
-# a release carries the fix.
-oxivgl                 = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "72c0ba8e2bdd4d108b0bf2290b04f221b2d62738" }
-oxivgl-sys             = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "72c0ba8e2bdd4d108b0bf2290b04f221b2d62738" }
+# oxivgl at oxivgl#43's merge, the rev oxicharge pins, until the release that follows it.
+# LVGL's C toolchain is the image's (`ESP_TOOLCHAIN`): 0.9.2's build script cannot build
+# without a GCC libc sysroot, which esp-ci does not carry. It also builds the benchmark demo
+# on `LV_STDLIB_CLIB`, which these examples use. One rev for all three: `links = "lv"`.
+oxivgl                 = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "325b7f2" }
+oxivgl-sys             = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "325b7f2" }
+oxivgl-build           = { git = "http://forgejo:3000/emobotics/oxivgl.git", rev = "325b7f2" }
