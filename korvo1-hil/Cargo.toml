@@ -89,6 +89,10 @@ toml = "1.1.4"
 # descriptor this crate already owns and configures, not a second port
 # abstraction with its own idea of the baud rate.
 libc = "0.2.180"
+# termios, to make a port raw in the call that follows its open: a process
+# started for `stty` left a new port's echo on long enough to type the board's
+# log back at it. `nix` wraps the calls safely, and its pty half tests them.
+nix = { version = "0.32.0", default-features = false, features = ["term"] }
 
 # Waiting for a USB device to come back is the one condition this crate cannot
 # observe with `std` — see `wait`'s module docs. Only the `espflash` reset route
@@ -104,3 +108,7 @@ inotify = { version = "0.11.4", default-features = false }
 # `probe-rs-tools`), so `Session::auto_attach("esp32s31", …)` would fail with
 # "chip not found" even where the installed CLI is fine. Revisit when the crate
 # carries the targets.
+
+[dev-dependencies]
+# `poll`, to read back what a test's pseudo-terminal echoes without blocking.
+nix = { version = "0.32.0", default-features = false, features = ["term", "poll"] }
