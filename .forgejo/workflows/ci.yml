@@ -69,6 +69,13 @@ jobs:
       # The crate root was never checked, only korvo1-bsp-build below — so a
       # reformat that rustfmt.toml's pin called for could be lost in a merge
       # and nothing noticed.
+      - name: Dependencies resolve from public repositories
+        run: |
+          # A git dependency on the org's Forgejo cannot be fetched outside it.
+          if grep -rn --include=Cargo.toml 'git *= *"http://forgejo' .; then
+            echo "A git dependency points at Forgejo; pin it from github.com/emobotics-dev."
+            exit 1
+          fi
       - name: Check formatting
         run: cargo fmt --check
 
