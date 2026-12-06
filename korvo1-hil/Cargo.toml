@@ -9,7 +9,7 @@ edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 description = "Hardware-in-the-loop harness for the ESP32-S31-Korvo-1: drive a run, preserve its evidence, judge it"
-repository = "http://forgejo:3000/emobotics/korvo1-bsp"
+repository = "https://github.com/emobotics-dev/korvo1-bsp"
 keywords = ["esp32s31", "korvo", "hardware-in-the-loop", "testing", "serial"]
 categories = ["development-tools::testing", "embedded"]
 
