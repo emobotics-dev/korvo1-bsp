@@ -103,6 +103,7 @@ impl Board {
             ecc: peripherals.ECC,
             aes: peripherals.AES,
             sha: peripherals.SHA,
+            rng: peripherals.RNG,
             flash: peripherals.FLASH,
         };
 
