@@ -67,8 +67,9 @@ esp-rtos            = { version = "0.4.0", optional = true, features = ["embassy
 esp-rom-sys         = { version = "0.1.5", features = ["esp32s31"] }
 # PAC: LCD_CAM (and HP_SYS_CLKRST clock gates) are not yet in the esp-hal
 # S31 peripheral set (`rgb_display` is `not_supported`). Board display
-# bring-up talks to them directly until the HAL grows the driver.
-esp32s31            = { version = "0.2", features = ["critical-section"] }
+# bring-up talks to them directly until the HAL grows the driver. The PAC
+# esp-hal pins, so the two unify into one crate; move it with esp-hal's.
+esp32s31            = { git = "https://github.com/esp-rs/esp-pacs.git", rev = "176f985", features = ["critical-section"] }
 
 embedded-hal        = "1.0.0"
 embedded-hal-async  = "1"
