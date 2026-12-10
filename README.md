@@ -53,20 +53,19 @@ Flash:
 cargo run --release --example rgb_scanout --features ex-lvgl
 ```
 
-## Hardware-in-the-loop (`korvo1-hil`)
+## Hardware-in-the-loop (`esp32-hil`)
 
 A host tool that claims a board, puts the right image on it, and captures what
-it says — the parts a shell script gets wrong. Modelled on
-[`m5stack-core-hil`](http://forgejo:3000/emobotics/m5stack-core); it lives in
-`korvo1-hil/` as its own workspace, so the RISC-V settings above do not
-cross-compile it to the board.
+it says — the parts a shell script gets wrong. It is the harness of
+[`esp32-platform`](https://github.com/emobotics-dev/esp32-platform) and not
+part of this repository: install it from there.
 
 ```sh
 cp hil.toml.example hil.toml     # name your board; hil.toml is gitignored
 $EDITOR hil.toml
 
-korvo1-hil --board korvo1 --read-identity
-korvo1-hil --board korvo1 \
+esp32-hil --board korvo1 --read-identity
+esp32-hil --board korvo1 \
     --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/rgb_scanout \
     --await-boot 'first frame' --capture 20
 ```
@@ -89,18 +88,6 @@ panic handler halts (a panicked board goes quiet, which every timeout would
 otherwise blame on the budget). The harness refuses to conclude anything past
 either.
 
-Building and testing it:
-
-```sh
-cd korvo1-hil && cargo test          # host tier, no board needed
-KORVO1_HIL_BOARD=<CP2102N-serial> \
-  KORVO1_HIL_IMAGE=target/riscv32imafc-unknown-none-elf/release/examples/rgb_scanout \
-  cargo test -- --ignored --test-threads=1    # needs the rig
-```
-
-`--test-threads=1` because a physical port is shared mutable state; without it
-two tests open the same tty and both see holes.
-
 ### Proving the hole check can fire
 
 `no_holes` is only worth having if the marker really appears, and no ordinary
@@ -111,7 +98,7 @@ the drain is a task on the same executor, so logging in a tight loop with no
 
 ```sh
 cargo build --release --example console_flood --features ex-ppa
-korvo1-hil --serial <CP2102N-serial> \
+esp32-hil --serial <CP2102N-serial> \
     --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/console_flood \
     --capture 15
 ```
@@ -131,7 +118,7 @@ when things have already gone wrong, so no healthy boot exercises it.
 
 ```sh
 cargo build --release --example console_panic --features ex-ppa
-korvo1-hil --serial <CP2102N-serial> \
+esp32-hil --serial <CP2102N-serial> \
     --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/console_panic \
     --capture 10
 ```

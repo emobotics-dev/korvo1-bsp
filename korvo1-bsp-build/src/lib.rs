@@ -81,7 +81,7 @@ const SHA_LEN: usize = 40;
 /// that quietly grew as the repository aged would turn into a compile error in
 /// somebody else's crate, at a width they had already tested. The cost is that
 /// a prefix is no longer guaranteed unique, which is acceptable because a mark
-/// is provenance for a person; `korvo1-hil` compares the ELF's full `sha256`,
+/// is provenance for a person; `esp32-hil` compares the ELF's full `sha256`,
 /// not this.
 ///
 /// `features` is never inspected or validated — pass whatever short tag is

@@ -2,7 +2,7 @@
 //! Panic on purpose, so the panic path can be *observed* rather than assumed.
 //!
 //! The sibling of [`console_flood`](../console_flood.rs), for the other marker
-//! `korvo1-hil` depends on. A panicked board goes **quiet**, which every wait
+//! `esp32-hil` depends on. A panicked board goes **quiet**, which every wait
 //! in the harness would otherwise report as a deadline — sending the next
 //! reader at the budget instead of at the panic.
 //! `korvo1_bsp::io::console::on_panic` prevents that by flushing the ring
@@ -17,7 +17,7 @@
 //!
 //! ```sh
 //! cargo build --release --example console_panic --features ex-ppa
-//! korvo1-hil --serial <CP2102N-serial> \
+//! esp32-hil --serial <CP2102N-serial> \
 //!     --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/console_panic \
 //!     --capture 10
 //! ```

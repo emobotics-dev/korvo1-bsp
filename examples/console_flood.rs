@@ -3,7 +3,7 @@
 //! rather than reasoned about.
 //!
 //! `io::console`'s ring overwrites its OLDEST bytes, which are the earliest of
-//! a boot — the identity line among them. `korvo1-hil` refuses to draw any
+//! a boot — the identity line among them. `esp32-hil` refuses to draw any
 //! conclusion from a capture containing [`markers::DROP`], because an unmarked
 //! overrun is indistinguishable from an image built without `app_desc!()` and
 //! gets "fixed" by a re-flash nobody needed.
@@ -20,7 +20,7 @@
 //!
 //! ```sh
 //! cargo build --release --example console_flood --features ex-ppa
-//! korvo1-hil --serial <CP2102N-serial> \
+//! esp32-hil --serial <CP2102N-serial> \
 //!     --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/console_flood \
 //!     --capture 15
 //! ```

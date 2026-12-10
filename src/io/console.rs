@@ -42,7 +42,7 @@ pub mod markers {
     /// The ring overwrites its **oldest** bytes, which are the earliest of the
     /// boot — [`IDENTITY`] among them. So an unmarked overrun is
     /// indistinguishable from an image that carries no identity at all, and the
-    /// only symptom is a re-flash nobody needed. `korvo1-hil` treats this
+    /// only symptom is a re-flash nobody needed. `esp32-hil` treats this
     /// marker as a veto on every conclusion drawn from the capture, which
     /// it can only do if the loss is announced.
     ///

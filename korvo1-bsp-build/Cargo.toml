@@ -10,7 +10,7 @@ repository = "https://github.com/emobotics-dev/korvo1-bsp"
 keywords = ["esp32s31", "korvo", "build-dependencies", "identity"]
 categories = ["development-tools::build-utils", "embedded"]
 
-# Its own workspace, for the same mechanical reason `korvo1-hil` is: the repo
+# Its own workspace: the repo
 # root's `.cargo/config.toml` pins `target = "riscv32imafc-unknown-none-elf"`
 # and cargo merges config by DIRECTORY hierarchy, so without this a HOST build
 # script helper would be cross-compiled to the board.
