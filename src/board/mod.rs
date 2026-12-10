@@ -10,7 +10,7 @@ pub mod ppa;
 pub mod ppa_lvgl;
 
 use esp_hal::{
-    peripherals::{AES, CPU_CTRL, ECC, FLASH, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR, Peripherals, RNG, SHA, WIFI},
+    peripherals::{AES, CPU_CTRL, ECC, FLASH, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR, Peripherals, RNG, RSA, SHA, WIFI},
     timer::AnyTimer,
 };
 pub use korvo::Board;
@@ -122,6 +122,9 @@ pub struct SystemResources<'a> {
     /// with it (`esp_hal::rng::TrngSource`), and a `Trng` refuses to exist
     /// until one has.
     pub rng: RNG<'a>,
+    /// The RSA/MPI accelerator, the same way: a consumer's big-number
+    /// arithmetic (oxicharge's P-521 and Goldilocks fields) runs on it.
+    pub rsa: RSA<'a>,
     /// Internal SPI flash — what `esp_hal::flash::Flash::new` takes, so a
     /// consumer can persist settings in its own partition.
     ///

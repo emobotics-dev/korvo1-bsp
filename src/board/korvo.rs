@@ -104,6 +104,7 @@ impl Board {
             aes: peripherals.AES,
             sha: peripherals.SHA,
             rng: peripherals.RNG,
+            rsa: peripherals.RSA,
             flash: peripherals.FLASH,
         };
 
