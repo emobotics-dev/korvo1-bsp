@@ -23,20 +23,6 @@ panic-handler = []
 console-serial = []
 # Global-heap ownership (`mem`).
 heap = ["dep:esp-alloc", "dep:allocator-api2", "dep:esp-bootloader-esp-idf"]
-# Board health reporting (`monitor`): scheduling latency, heap regions and
-# per-thread stack high-water. Needs the scheduler (thread stacks) and the heap.
-monitor = ["heap", "esp-alloc/internal-heap-stats"]
-
-# Time every executor poll exactly and name the task, via embassy-executor's
-# trace hooks. The sampling probe cannot carry a sub-millisecond bar: it sees a
-# block only when one overlaps its deadline, and reports only the part after it.
-exec-trace = ["monitor", "embassy-executor/trace"]
-
-# Per-thread CPU accounting from esp-rtos's scheduler hooks. The executor hooks
-# see embassy tasks only, so a holder that is a THREAD reads as unattributed;
-# this is the half that names it.
-rtos-trace = ["monitor", "dep:rtos-trace", "esp-rtos/rtos-trace"]
-
 # External PSRAM heap support. Implies `heap`.
 psram = ["heap"]
 
@@ -71,7 +57,6 @@ embedded-hal        = "1.0.0"
 embedded-hal-async  = "1"
 embedded-io-async   = "0.7.0"
 
-rtos-trace          = { version = "0.2.0", optional = true }
 embassy-executor    = { version = "0.10.0", features = ["nightly"] }
 embassy-futures     = "0.1"
 embassy-sync        = "0.8"
