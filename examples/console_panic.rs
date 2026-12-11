@@ -2,7 +2,7 @@
 //! Panic on purpose, so the panic path can be *observed* rather than assumed.
 //!
 //! The sibling of [`console_flood`](../console_flood.rs), for the other marker
-//! `korvo1-hil` depends on. A panicked board goes **quiet**, which every wait
+//! `esp32-hil` depends on. A panicked board goes **quiet**, which every wait
 //! in the harness would otherwise report as a deadline — sending the next
 //! reader at the budget instead of at the panic.
 //! `korvo1_bsp::io::console::on_panic` prevents that by flushing the ring
@@ -17,8 +17,8 @@
 //!
 //! ```sh
 //! cargo build --release --example console_panic --features ex-ppa
-//! korvo1-hil --serial <CP2102N-serial> \
-//!     --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/console_panic \
+//! esp32-hil --serial <CP2102N-serial> \
+//!     --write target/riscv32imafc-unknown-none-elf/release/examples/console_panic \
 //!     --capture 10
 //! ```
 //!
@@ -37,9 +37,9 @@ use korvo1_bsp::{
     io::console::{self, Config, SerialResources},
     mem,
 };
-korvo1_bsp::app_desc!();
+esp_bootloader_esp_idf::esp_app_desc!();
 
-/// Long enough for the identity line to be drained before the panic, so a
+/// Long enough for the boot's lines to be drained before the panic, so a
 /// capture shows an ordinary boot and then the failure — which is the shape a
 /// real fault takes, and the shape the harness has to tell apart from silence.
 const SETTLE_MS: u64 = 800;

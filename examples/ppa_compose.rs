@@ -24,7 +24,7 @@ use korvo1_bsp::{
     io::console::{self, Config, SerialResources},
     mem,
 };
-korvo1_bsp::app_desc!();
+esp_bootloader_esp_idf::esp_app_desc!();
 
 const PRIO_APP: usize = 3;
 const PRIO_RENDER: u32 = 1;

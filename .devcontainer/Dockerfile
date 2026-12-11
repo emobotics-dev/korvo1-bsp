@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
 # clco dev environment for korvo1-bsp: cross-compile ESP32-S31 firmware, and
-# build/run the `korvo1-hil` harness that drives a board over its console.
+# run the `esp32-hil` harness that drives a board over its console.
 #
 # The container filesystem is transient — only the mounted project dir survives
 # teardown — so this file is the only durable place to install a tool. A runtime

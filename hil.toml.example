@@ -1,26 +1,26 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
-# Rig configuration for `korvo1-hil`. Copy to `hil.toml` at the top of your
+# Rig configuration for `esp32-hil`. Copy to `hil.toml` at the top of your
 # checkout and edit — `hil.toml` is gitignored, because which boards are plugged
 # into which machine is a fact about YOUR bench and nobody else's.
 #
 #   cp hil.toml.example hil.toml
 #   $EDITOR hil.toml
-#   korvo1-hil --board korvo1 --read-identity
+#   esp32-hil --board korvo1 --capture 10
 #
 # The tool looks for `hil.toml` here, in any parent directory, and finally in
-# ~/.config/korvo1-hil/. Name one explicitly with `--config` or
-# $KORVO1_HIL_CONFIG. A board can also be addressed with no config at all:
+# ~/.config/esp32-hil/. Name one explicitly with `--config` or
+# $ESP32_HIL_CONFIG. A board can also be addressed with no config at all:
 #
-#   korvo1-hil --serial EDITME00000000000000000000000000 --read-identity
+#   esp32-hil --serial EDITME00000000000000000000000000 --capture 10
 #
 # EVERY KEY IS CHECKED. A key this file does not define below is an error naming
 # the line, not something quietly skipped — a typo'd `flash_frequency` must not
 # leave you running with a setting you believed was in effect.
 #
-# EVERY COMMAND HERE RESETS THE BOARD IT NAMES. There is no read-only mode: the
-# identity goes out in the first moment of a boot, so the only way to be
-# listening for it is to have caused the restart. `serial` therefore points at
+# EVERY COMMAND HERE RESETS THE BOARD IT NAMES. There is no read-only mode: a
+# boot's first lines go out in its first moment, so the only way to be
+# listening for them is to have caused the restart. `serial` therefore points at
 # real hardware that will reboot — which is why the value below is a placeholder
 # that matches no device rather than a plausible one copied off somebody's bench.
 # Fill in your own, and check nobody else is using that board first.
@@ -42,12 +42,11 @@ default_rig = "bench"
 #   usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_<THIS>-if00-port0
 serial = "EDITME00000000000000000000000000"
 
-# Optional, and worth setting. A substring your application prints AFTER the
-# BSP's identity line. It buys exactly one distinction: "the board booted but
-# this image cannot say what it is" versus "the board never reached the
-# application at all". Without it those collapse into the weaker answer, and a
-# bad image can be mistaken for an old one.
-banner = "rgb_scanout"
+# Optional, for an application that prints esp32-platform's identity line: a
+# substring it prints AFTER that line. It tells "the board booted but this image
+# cannot say what it is" from "the board never reached the application at all".
+# This repository's examples print no identity.
+# banner = "my-app"
 
 # Everything below is optional; the defaults are the right ones for a stock
 # Korvo-1 and are listed here so you can see what you are inheriting.
@@ -63,10 +62,11 @@ banner = "rgb_scanout"
 #                        # harness write byte-identical images. espflash's own
 #                        # default for this chip is 40 MHz.
 # flash_size = "16mb"
+# flash_baud = 3000000   # the CP2102N's maximum, and the default behind one
 # partition_table = "partitions.csv"
 
 # ── Escape hatch: a board whose reset lines this cannot drive ─────────────────
-# If `--read-identity` reports that the board never reached the application, and
+# If a capture shows that the board never reached the application, and
 # the board is demonstrably alive, the RTS pulse is not reaching EN. Hand the
 # reset to espflash instead. It works, but it must RELEASE the console across
 # the reset and re-open into a boot already under way, so it is second choice.
@@ -75,30 +75,15 @@ banner = "rgb_scanout"
 # serial = "EDITME00000000000000000000000000"
 # reset  = "espflash"
 
-# ── A rig that resets over JTAG instead ──────────────────────────────────────
-# The ESP32-S31 also exposes a native USB-Serial-JTAG. Resetting through it
-# leaves the CP2102N console untouched, which is just as good as the held-line
-# route — but it needs a `probe-rs` that knows this chip, which is newer than
-# the ESP32-S3 support most builds carry. Opt in per board, and name the probe:
-# on a rig with two ESP probes an unqualified reset can restart the other board.
-#
-# The probe serial is the SoC's MAC, from
-#   ls -l /dev/serial/by-id/ | grep USB_JTAG
-#
-# [rigs.bench.korvo1]
-# serial = "EDITME00000000000000000000000000"
-# reset  = "probe-rs"
-# chip   = "esp32s31"
-# probe  = "303a:1001:24:58:7C:E9:32:48"
-
 # ── A board on some other bridge ─────────────────────────────────────────────
-# For anything whose by-id name this crate does not construct. State the port,
-# and give it a stable id of its own — the lock refuses a tty path, because a
+# For anything whose by-id name the harness does not construct. State the port,
+# its chip, and a stable id of its own — the lock refuses a tty path, because a
 # lock keyed to a renumbering index is not a lock.
 #
 # [rigs.bench.ft232]
 # port = "/dev/serial/by-id/usb-FTDI_FT232R_A50285BI-if00-port0"
 # id   = "bench-ft232-A50285BI"
+# chip = "esp32s31"
 # baud = 115200
 
 # ── A second bench ───────────────────────────────────────────────────────────

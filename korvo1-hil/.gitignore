@@ -1,9 +1,0 @@
-# The repo root's `/target/` is anchored to the root, so this crate — its own
-# workspace, with its own target dir — needs its own rule.
-/target/
-
-# The root ignores `Cargo.lock` because `korvo1-bsp` is a LIBRARY, where a
-# committed lock only constrains its own CI. This crate ships a BINARY, so the
-# opposite applies: the lock is what makes `korvo1-hil` reproducible on a rig
-# months from now, and it is committed deliberately.
-!Cargo.lock
