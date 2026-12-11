@@ -64,15 +64,16 @@ part of this repository: install it from there.
 cp hil.toml.example hil.toml     # name your board; hil.toml is gitignored
 $EDITOR hil.toml
 
-esp32-hil --board korvo1 --read-identity
 esp32-hil --board korvo1 \
-    --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/rgb_scanout \
+    --write target/riscv32imafc-unknown-none-elf/release/examples/rgb_scanout \
     --await-boot 'first frame' --capture 20
 ```
 
-`--ensure-image` asks the board what it is running and writes only if it
-differs, so an unchanged image costs a reset rather than a flash. It verifies
-the write took by reading the board back, which a stamp file cannot do.
+`--write` writes the example and resets the board with the capture attached.
+The examples carry a plain esp-idf descriptor (`esp_app_desc!()`) and print no
+identity: an application's identity line is esp32-platform's
+(`esp32_platform::identity`), and with it `--ensure-image` writes only when the
+board runs something else.
 
 **Why the reset needs no probe.** The console is a CP2102N — a separate chip
 from the ESP32-S31 — so it does not re-enumerate when the SoC resets. `EN` is
@@ -83,7 +84,7 @@ auto-reset circuit does not respond.
 
 Two things the firmware has to announce, because a capture cannot infer either:
 `[CONSOLE-DROP …]` when the console ring overran (it overwrites its *oldest*
-bytes, which is exactly where the identity line is), and `[PANIC] …` before the
+bytes, which is exactly where an application names itself), and `[PANIC] …` before the
 panic handler halts (a panicked board goes quiet, which every timeout would
 otherwise blame on the budget). The harness refuses to conclude anything past
 either.
@@ -99,7 +100,7 @@ the drain is a task on the same executor, so logging in a tight loop with no
 ```sh
 cargo build --release --example console_flood --features ex-ppa
 esp32-hil --serial <CP2102N-serial> \
-    --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/console_flood \
+    --write target/riscv32imafc-unknown-none-elf/release/examples/console_flood \
     --capture 15
 ```
 
@@ -119,7 +120,7 @@ when things have already gone wrong, so no healthy boot exercises it.
 ```sh
 cargo build --release --example console_panic --features ex-ppa
 esp32-hil --serial <CP2102N-serial> \
-    --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/console_panic \
+    --write target/riscv32imafc-unknown-none-elf/release/examples/console_panic \
     --capture 10
 ```
 

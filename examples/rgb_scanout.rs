@@ -39,7 +39,7 @@ use oxivgl::{
 };
 use static_cell::make_static;
 
-korvo1_bsp::app_desc!();
+esp_bootloader_esp_idf::esp_app_desc!();
 
 /// LVGL refr period (`1000/fps`) must be < one scan (~17 ms at 59 Hz).
 const LVGL_CEILING_FPS: u32 = 60;

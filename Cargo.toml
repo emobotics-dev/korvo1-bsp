@@ -21,12 +21,8 @@ display = []
 panic-handler = []
 # Console serial transport (UART0 via the onboard CP2102N).
 console-serial = []
-# esp-idf application descriptor (`app_desc!`).
-app-desc = ["dep:esp-bootloader-esp-idf"]
-# Enforced firmware identity in `app_desc!()`'s version field.
-identity = ["app-desc"]
 # Global-heap ownership (`mem`).
-heap = ["dep:esp-alloc", "dep:allocator-api2", "app-desc"]
+heap = ["dep:esp-alloc", "dep:allocator-api2", "dep:esp-bootloader-esp-idf"]
 # Board health reporting (`monitor`): scheduling latency, heap regions and
 # per-thread stack high-water. Needs the scheduler (thread stacks) and the heap.
 monitor = ["heap", "esp-alloc/internal-heap-stats"]
@@ -49,13 +45,13 @@ lvgl-ppa = ["display"]
 
 # rgb_scanout example only — never enable in an application (duplicate panic/console).
 ex-lvgl = [
-    "display", "psram", "console-serial", "panic-handler", "app-desc", "lvgl-ppa",
+    "display", "psram", "console-serial", "panic-handler", "dep:esp-bootloader-esp-idf", "lvgl-ppa",
     "dep:esp-rtos", "esp-rtos/embassy", "esp-rtos/esp-radio",
     "esp-alloc/internal-heap-stats",
 ]
 # ppa_compose example only — PPA + 2D-DMA pipeline, no LVGL.
 ex-ppa = [
-    "display", "psram", "console-serial", "panic-handler", "app-desc",
+    "display", "psram", "console-serial", "panic-handler", "dep:esp-bootloader-esp-idf",
     "dep:esp-rtos", "esp-rtos/embassy", "esp-rtos/esp-radio",
 ]
 
@@ -85,21 +81,6 @@ allocator-api2      = { version = "0.3.0", default-features = false, features = 
 heapless            = { version = "0.9.3", features = ["nightly"] }
 log                 = "0.4"
 static_cell         = { version = "2.1.1", features = ["nightly"] }
-
-# Emits `KORVO1_BSP_BUILD_MARK` for the `identity` feature. Host-only: a build
-# dependency is compiled for the build machine and never linked into firmware.
-#
-# NOT optional, deliberately, and the trade is worth stating. Cargo does not
-# pass `--cfg feature=...` to build scripts — only `CARGO_FEATURE_*` env vars —
-# so a build script cannot `#[cfg]` away a reference to an optional dependency:
-# the name would fail to resolve whenever the feature was off. Making it
-# unconditional costs a few seconds of host compilation on every build and buys
-# something worth more: this repo's own examples can turn `identity` on, so CI
-# can prove the feature still expands. It was unusable and uncheckable before —
-# nothing here could satisfy its contract, which is how it came to be broken
-# without anyone noticing.
-[build-dependencies]
-korvo1-bsp-build = { path = "korvo1-bsp-build" }
 
 [dev-dependencies]
 esp-backtrace        = { version = "0.20.0", features = ["esp32s31", "println"] }

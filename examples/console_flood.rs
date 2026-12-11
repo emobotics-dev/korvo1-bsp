@@ -3,9 +3,9 @@
 //! rather than reasoned about.
 //!
 //! `io::console`'s ring overwrites its OLDEST bytes, which are the earliest of
-//! a boot — the identity line among them. `esp32-hil` refuses to draw any
+//! a boot, where an application names itself. `esp32-hil` refuses to draw any
 //! conclusion from a capture containing [`markers::DROP`], because an unmarked
-//! overrun is indistinguishable from an image built without `app_desc!()` and
+//! overrun is indistinguishable from an image that names itself nowhere and
 //! gets "fixed" by a re-flash nobody needed.
 //!
 //! That check is only worth having if the marker really appears, and nothing
@@ -21,7 +21,7 @@
 //! ```sh
 //! cargo build --release --example console_flood --features ex-ppa
 //! esp32-hil --serial <CP2102N-serial> \
-//!     --ensure-image target/riscv32imafc-unknown-none-elf/release/examples/console_flood \
+//!     --write target/riscv32imafc-unknown-none-elf/release/examples/console_flood \
 //!     --capture 15
 //! ```
 //!
@@ -40,7 +40,7 @@ use korvo1_bsp::{
     io::console::{self, Config, SerialResources},
     mem,
 };
-korvo1_bsp::app_desc!();
+esp_bootloader_esp_idf::esp_app_desc!();
 
 /// Lines logged back-to-back with no `await` between them.
 ///
@@ -50,7 +50,7 @@ korvo1_bsp::app_desc!();
 /// off-by-a-few.
 const FLOOD_LINES: usize = 400;
 
-/// Long enough for the identity line to have been drained before the flood
+/// Long enough for the boot's lines to have been drained before the flood
 /// starts, so a capture shows the ordinary boot first and the loss second.
 const SETTLE_MS: u64 = 800;
 
@@ -69,7 +69,7 @@ async fn main(spawner: Spawner) {
         },
     );
 
-    // The identity goes out inside `install`. Let it drain, so the flood below
+    // The boot's lines are queued by now. Let them drain, so the flood below
     // is unambiguously a second event rather than something that swallowed the
     // boot.
     Timer::after_millis(SETTLE_MS).await;

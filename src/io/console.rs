@@ -35,12 +35,11 @@ use super::console_tap::TapSlot;
 
 /// Log-line prefixes the HIL greps for.
 pub mod markers {
-    pub const IDENTITY: &str = "identity:";
     pub const PREV_PANIC: &str = "[prev-panic]";
     /// Emitted when the ring overran and discarded output.
     ///
     /// The ring overwrites its **oldest** bytes, which are the earliest of the
-    /// boot — [`IDENTITY`] among them. So an unmarked overrun is
+    /// boot, where an application names itself. So an unmarked overrun is
     /// indistinguishable from an image that carries no identity at all, and the
     /// only symptom is a re-flash nobody needed. `esp32-hil` treats this
     /// marker as a veto on every conclusion drawn from the capture, which
@@ -154,7 +153,7 @@ impl Ring {
             if self.head == self.tail {
                 self.tail = (self.tail + 1) % RING_CAP;
                 // The OLDEST byte just went. That end of the ring holds the
-                // earliest output of the boot — the identity line — so a silent
+                // earliest output of the boot, an identity line among it, so a silent
                 // overrun looks exactly like an image that carries none, and
                 // gets "fixed" by a flash nobody needed.
                 self.dropped = self.dropped.saturating_add(1);
@@ -690,30 +689,25 @@ pub unsafe fn flush_blocking() {}
 #[must_use]
 pub fn install(spawner: embassy_executor::Spawner, cfg: Config) -> Console {
     init(cfg.filter);
-    let console = {
-        #[cfg(feature = "console-serial")]
-        {
-            let rx = cfg.serial.map(|res| {
-                let (rx, tx) = install_serial(res);
-                TX.lock(|t| *t.borrow_mut() = Some(TxCell(tx)));
-                crate::must_spawn!(spawner, drain_task());
-                rx
-            });
-            Console { rx }
+    #[cfg(feature = "console-serial")]
+    {
+        let rx = cfg.serial.map(|res| {
+            let (rx, tx) = install_serial(res);
+            TX.lock(|t| *t.borrow_mut() = Some(TxCell(tx)));
+            crate::must_spawn!(spawner, drain_task());
+            rx
+        });
+        Console { rx }
+    }
+    #[cfg(not(feature = "console-serial"))]
+    {
+        let _ = &spawner;
+        // `SerialResources` is uninhabited here, so this is never `Some`.
+        if let Some(res) = cfg.serial {
+            match res {}
         }
-        #[cfg(not(feature = "console-serial"))]
-        {
-            let _ = &spawner;
-            // `SerialResources` is uninhabited here, so this is never `Some`.
-            if let Some(res) = cfg.serial {
-                match res {}
-            }
-            Console {}
-        }
-    };
-    #[cfg(feature = "app-desc")]
-    crate::log_boot_identity();
-    console
+        Console {}
+    }
 }
 
 /// Panic: append the message, push the ring out synchronously, and halt.

@@ -66,9 +66,6 @@ jobs:
           fi
           echo "devcontainer (esp-dev) and CI (esp-ci) share ci-images $ci"
 
-      # The crate root was never checked, only korvo1-bsp-build below — so a
-      # reformat that rustfmt.toml's pin called for could be lost in a merge
-      # and nothing noticed.
       - name: Dependencies resolve from public repositories
         run: |
           # A git dependency on the org's Forgejo cannot be fetched outside it.
@@ -76,6 +73,7 @@ jobs:
             echo "A git dependency points at Forgejo; pin it from github.com/emobotics-dev."
             exit 1
           fi
+      # A reformat that rustfmt.toml's pin calls for must not be lost in a merge.
       - name: Check formatting
         run: cargo fmt --check
 
@@ -83,8 +81,7 @@ jobs:
         run: cargo -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --features display,psram
 
       # Every build below has a clippy step with the same features beside it.
-      # Only korvo1-bsp-build was ever linted, and the crate root's pedantic
-      # set had gathered 68 findings in the lib build alone. One step per
+      # One step per
       # build rather than one union run: features unify per invocation, so a
       # lint that fires only without `console-serial` hides in the union.
       # The builds stay — clippy does not link.
@@ -116,17 +113,6 @@ jobs:
               --example "$ex" --features ex-ppa -- -D warnings
           done
 
-      # `identity` did not compile at all until `korvo1-bsp-build` existed to
-      # emit KORVO1_BSP_BUILD_MARK, and nothing would have noticed: no build in
-      # this repo turned it on. This is that build. It also exercises the
-      # 31-byte const assertion in `app_desc!()` against the longest binary
-      # name here, which is where an over-wide hash would surface.
-      - name: Build with the identity feature
-        run: cargo -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --example console_flood --features ex-ppa,identity
-
-      - name: Lint with the identity feature
-        run: cargo -Zbuild-std=core,alloc clippy --target riscv32imafc-unknown-none-elf --release --example console_flood --features ex-ppa,identity -- -D warnings
-
       # No build turns on the monitor, and `monitor.rs` is shared byte for byte
       # with m5stack-core, so a lint here is a lint there.
       - name: Lint the monitor and its trace features
@@ -134,14 +120,7 @@ jobs:
 
       # Every example at once, including the ones no step above builds.
       - name: Lint every example
-        run: cargo -Zbuild-std=core,alloc clippy --target riscv32imafc-unknown-none-elf --release --examples --features ex-lvgl,ex-ppa,identity -- -D warnings
-
-      - name: Test korvo1-bsp-build
-        working-directory: korvo1-bsp-build
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test
+        run: cargo -Zbuild-std=core,alloc clippy --target riscv32imafc-unknown-none-elf --release --examples --features ex-lvgl,ex-ppa -- -D warnings
 
   ci-passed:
     name: CI passed
