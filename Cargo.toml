@@ -49,15 +49,15 @@ esp32s31            = { git = "https://github.com/esp-rs/esp-pacs.git", rev = "1
 
 critical-section    = "1.2"
 embedded-hal        = "1.0.0"
-embedded-hal-async  = "1"
+embedded-hal-async  = "1.0.0"
 embedded-io-async   = "0.7.0"
 
-embassy-futures     = "0.1"
+embassy-futures     = "0.1.2"
 embassy-sync        = "0.8"
-embassy-time        = "0.5.1"
+embassy-time        = "0.5.2"
 
-heapless            = { version = "0.9.3", features = ["nightly"] }
-log                 = "0.4"
+heapless            = { version = "0.9.4", features = ["nightly"] }
+log                 = "0.4.35"
 static_cell         = { version = "2.1.1", features = ["nightly"] }
 
 [dev-dependencies]
