@@ -26,8 +26,4 @@ pub const fn input_caps() -> InputCaps {
 }
 
 pub mod buttons;
-pub mod console;
-/// The console's tap, a twin of `m5stack-core`'s.
-#[cfg(feature = "console-serial")]
-pub mod console_tap;
 pub mod shared_i2c;

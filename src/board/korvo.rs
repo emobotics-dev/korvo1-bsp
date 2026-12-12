@@ -12,7 +12,10 @@ use esp_hal::{
 
 use crate::{board::SystemResources, io::buttons::ButtonResources};
 
-/// UART0 via the onboard CP2102N (GPIO58 TX, GPIO59 RX).
+/// The rate the console runs UART0 at: the CP2102N's default, and the ROM's.
+pub const CONSOLE_BAUD: u32 = 115_200;
+
+/// UART0 via the onboard CP2102N (GPIO58 TX, GPIO59 RX): the console's port.
 pub struct Uart0Resources {
     pub uart: UART0<'static>,
     pub tx: AnyPin<'static>,

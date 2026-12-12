@@ -82,48 +82,19 @@ the whole boot: no release, no re-open, no window where the board's first words
 go nowhere. `reset = "espflash"` in `hil.toml` is the escape hatch if a board's
 auto-reset circuit does not respond.
 
-Two things the firmware has to announce, because a capture cannot infer either:
-`[CONSOLE-DROP …]` when the console ring overran (it overwrites its *oldest*
-bytes, which is exactly where an application names itself), and `[PANIC] …` before the
-panic handler halts (a panicked board goes quiet, which every timeout would
-otherwise blame on the budget). The harness refuses to conclude anything past
-either.
+The console and the panic handler are not this crate's: they know the chip, not
+the board, and are `esp32_platform::console`, with its features `console` and
+`panic-handler`. The board hands over the port, `Board::split`'s `uart0`, at
+`board::CONSOLE_BAUD`:
 
-### Proving the hole check can fire
-
-`no_holes` is only worth having if the marker really appears, and no ordinary
-example logs faster than the ~11 KB/s the console drains at — waiting for a
-natural overrun is hoping, not testing. `examples/console_flood.rs` forces one:
-the drain is a task on the same executor, so logging in a tight loop with no
-`.await` starves it and the 4 KiB ring overruns by arithmetic rather than luck.
-
-```sh
-cargo build --release --example console_flood --features ex-ppa
-esp32-hil --serial <CP2102N-serial> \
-    --write target/riscv32imafc-unknown-none-elf/release/examples/console_flood \
-    --capture 15
+```rust
+let p = board.uart0;
+esp32_platform::console::install(spawner, Transport::Uart0 { uart: p.uart, tx: p.tx, rx: p.rx, baud: board::CONSOLE_BAUD }, "info");
 ```
 
-The harness is **expected to fail** that run — `the board's console ring
-overran and discarded output — [CONSOLE-DROP 21105B]`. That failure is the
-pass. Re-flash `rgb_scanout` afterwards to put the board back.
-
-### Proving the panic check can fire
-
-Same argument for the other marker. A panicked board goes **quiet**, which every
-wait would otherwise report as a deadline — sending the next reader at the
-budget instead of at the panic. `io::console::on_panic` prevents that by
-flushing the ring synchronously before halting, and that flush only ever runs
-when things have already gone wrong, so no healthy boot exercises it.
-`examples/console_panic.rs` does:
-
-```sh
-cargo build --release --example console_panic --features ex-ppa
-esp32-hil --serial <CP2102N-serial> \
-    --write target/riscv32imafc-unknown-none-elf/release/examples/console_panic \
-    --capture 10
-```
-
-Expected failure: `the firmware PANICKED and halted — [PANIC] panicked at
-examples/console_panic.rs:71:5: console_panic: deliberate …`. This example
-halts, so re-flash a real image afterwards.
+The examples log through `esp-println` and print a `[PANIC]` line of their own
+(`examples/common/console.rs`), because a BSP, its examples included, does not
+depend on the platform. The console's loss marks, and the harness's refusal of a
+capture that carries one, are proven on the board by esp32-platform's firmware
+(`tools/hil-firmware.sh` there): it floods its console on request and panics on
+request.

@@ -81,9 +81,8 @@ jobs:
         run: cargo -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --features display,psram
 
       # Every build below has a clippy step with the same features beside it.
-      # One step per
-      # build rather than one union run: features unify per invocation, so a
-      # lint that fires only without `console-serial` hides in the union.
+      # One step per build rather than one union run: features unify per
+      # invocation, so a lint that fires only under fewer features hides in the union.
       # The builds stay — clippy does not link.
       - name: Lint lib
         run: cargo -Zbuild-std=core,alloc clippy --target riscv32imafc-unknown-none-elf --release --features display,psram -- -D warnings
@@ -93,25 +92,6 @@ jobs:
 
       - name: Lint example rgb_scanout
         run: cargo -Zbuild-std=core,alloc clippy --target riscv32imafc-unknown-none-elf --release --example rgb_scanout --features ex-lvgl -- -D warnings
-
-      # The two fixtures that make `esp32-hil`'s hole and panic checks able to
-      # fire at all. Built here so they cannot rot into tests nobody can run —
-      # which would quietly take those checks with them.
-      - name: Build console marker fixtures
-        run: |
-          for ex in console_flood console_panic; do
-            cargo -Zbuild-std=core,alloc build \
-              --target riscv32imafc-unknown-none-elf --release \
-              --example "$ex" --features ex-ppa
-          done
-
-      - name: Lint console marker fixtures
-        run: |
-          for ex in console_flood console_panic; do
-            cargo -Zbuild-std=core,alloc clippy \
-              --target riscv32imafc-unknown-none-elf --release \
-              --example "$ex" --features ex-ppa -- -D warnings
-          done
 
       # Every example at once, including the ones no step above builds.
       - name: Lint every example

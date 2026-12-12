@@ -15,7 +15,7 @@ use esp_hal::{
     timer::AnyTimer,
 };
 pub use flash::{FlashFetch, flash_fetch_mode};
-pub use korvo::Board;
+pub use korvo::{Board, CONSOLE_BAUD};
 
 /// On-board display resolution — a *board fact*, independent of the `display`
 /// driver feature. 4.3" ST7262E43 RGB panel on ESP32-S3-LCD-EV-Board-SUB3.
