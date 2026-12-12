@@ -53,6 +53,7 @@ esp-rom-sys         = { version = "0.1.5", features = ["esp32s31"] }
 # esp-hal pins, so the two unify into one crate; move it with esp-hal's.
 esp32s31            = { git = "https://github.com/esp-rs/esp-pacs.git", rev = "176f985", features = ["critical-section"] }
 
+critical-section    = "1.2"
 embedded-hal        = "1.0.0"
 embedded-hal-async  = "1"
 embedded-io-async   = "0.7.0"
