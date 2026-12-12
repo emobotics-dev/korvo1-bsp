@@ -27,6 +27,7 @@ use core::{
 use embassy_executor::Spawner;
 use esp_hal::{delay::Delay, time::Instant};
 use esp_radio_rtos_driver::semaphore::{SemaphoreHandle, SemaphoreKind, SemaphorePtr};
+use esp32_platform::must_spawn;
 use korvo1_bsp::{
     board::{
         self, SCREEN_H, SCREEN_W,
@@ -39,7 +40,7 @@ use korvo1_bsp::{
         buttons::{ButtonAction, ButtonEvent, ButtonId, ButtonTiming, Buttons},
         shared_i2c::SharedI2cBus,
     },
-    mem, must_spawn,
+    mem,
 };
 use oxivgl::{
     display::Buffers,
@@ -544,19 +545,20 @@ extern "C" fn render(arg: *mut c_void) {
 #[esp_rtos::main]
 async fn main(spawner: Spawner) {
     let p = board::init();
+    let fetch = esp32_platform::flash::raise_to_qio();
     let board = board::Board::split(p);
     mem::init_heap(mem::HeapProfile::Lvgl);
     esp_rtos::start(board.system.timer0);
 
-    console::init(board.uart0);
-    // Which bootloader was flashed decides this, not this build - see
-    // `board::flash_fetch_mode`. Reported next to any timing measurement,
-    // because nearly all code and every font is fetched over this bus.
-    log::info!("flash fetch mode: {}", board::flash_fetch_mode().as_str());
+    console::init(spawner, board.uart0);
+    // Reported next to any timing measurement: nearly all code and every font
+    // is fetched over this bus.
+    log::info!("flash fetch mode: {}", fetch.as_str());
 
     // The rest of PSRAM goes on the heap: LVGL's draw layers (24 KiB each)
     // do not fit the internal arena alongside everything else.
-    let psram = mem::psram_split(board.psram, FramePair::RESERVE).expect("PSRAM holds both framebuffers");
+    let psram = esp32_platform::mem::psram_split(board.psram, board::PSRAM_CONFIG, FramePair::RESERVE)
+        .expect("PSRAM holds both framebuffers");
     let frames = FramePair::carve(psram.private).expect("two 800x480 RGB565 framebuffers");
     let panel = RgbPanel::new(board.lcd, frames).expect("RGB panel init");
     let scan = RgbScanOut::leak(panel);

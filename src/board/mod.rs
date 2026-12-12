@@ -3,7 +3,6 @@
 
 #[cfg(feature = "display")]
 pub mod display;
-mod flash;
 pub mod korvo;
 #[cfg(feature = "display")]
 pub mod ppa;
@@ -14,7 +13,6 @@ use esp_hal::{
     peripherals::{AES, CPU_CTRL, ECC, FLASH, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR, Peripherals, RNG, RSA, SHA, WIFI},
     timer::AnyTimer,
 };
-pub use flash::{FlashFetch, flash_fetch_mode};
 pub use korvo::{Board, CONSOLE_BAUD};
 
 /// On-board display resolution — a *board fact*, independent of the `display`
@@ -22,26 +20,27 @@ pub use korvo::{Board, CONSOLE_BAUD};
 pub const SCREEN_W: u16 = 800;
 pub const SCREEN_H: u16 = 480;
 
-/// The MPLL, at 500 MHz rather than esp-hal's 400: [`PSRAM_TIMING`] divides
+/// The MPLL, at 500 MHz rather than esp-hal's 400: [`PSRAM_CONFIG`] divides
 /// from it, and nothing else on this board needs 400.
 const MPLL: esp_hal::clock::ll::MpllClkConfig = esp_hal::clock::ll::MpllClkConfig::_500;
 
-/// PSRAM at 250 MHz, above the part's 200 MHz rating, by decision: at 200 MHz
-/// LVGL's load starves the panel's scan (885 underruns in 600 frames, 0 at 250).
-#[cfg(feature = "psram")]
-pub(crate) const PSRAM_TIMING: esp_hal::psram::PsramTimingParams = esp_hal::psram::PsramTimingParams::MHZ_250;
+/// The PSRAM as this board runs it, for `esp32_platform::mem::psram_split`:
+/// 250 MHz, above the part's 200 MHz rating, by decision. At 200 MHz LVGL's
+/// load starves the panel's scan (885 underruns in 600 frames, 0 at 250).
+pub const PSRAM_CONFIG: esp_hal::psram::PsramConfig = esp_hal::psram::PsramConfig {
+    size: esp_hal::psram::PsramSize::AutoDetect,
+    timing: esp_hal::psram::PsramTimingParams::MHZ_250,
+};
 
-/// Initialise esp-hal at max CPU clock with the MPLL [`PSRAM_TIMING`] needs, and
-/// raise the flash to QIO, whichever bootloader was flashed. Heap setup stays
-/// with the app, as does painting the main stack: that is
-/// `esp32_platform::stack::paint_main_stack`, called just before this.
+/// Initialise esp-hal at max CPU clock with the MPLL [`PSRAM_CONFIG`] needs.
+/// The rest of bring-up is the chip's and the application's: the flash raised
+/// to QIO (`esp32_platform::flash::raise_to_qio`), the heap, and the main stack
+/// painted before this (`esp32_platform::stack::paint_main_stack`).
 #[must_use]
 pub fn init() -> Peripherals {
     let mut clocks: esp_hal::clock::ClockConfig = esp_hal::clock::CpuClock::max().into();
     clocks.mpll_clk = Some(MPLL);
-    let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(clocks));
-    flash::raise_to_qio();
-    p
+    esp_hal::init(esp_hal::Config::default().with_cpu_clock(clocks))
 }
 
 /// Chip-level system resources: executor timers, software interrupts, the

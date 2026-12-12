@@ -11,11 +11,10 @@
 # Passing `-m qio` here puts quad in the header and the image stops loading -
 # which is exactly what an earlier attempt did.
 #
-# Quad comes from the firmware instead: `board::init` sets the chip's QE bit and
-# switches the cache to QIO, as ESP-IDF's bootloader would, so it holds however
-# the image was written. Measured on this board, `lv_demo_benchmark` over 16
-# scenes: DIO 16 fps, QIO 19 fps. `board::flash_fetch_mode()` reports what the
-# running firmware got.
+# Quad comes from the firmware instead: `esp32_platform::flash::raise_to_qio()`
+# sets the chip's QE bit and switches the cache to QIO, as ESP-IDF's bootloader
+# would, so it holds however the image was written, and returns the mode it got.
+# Measured on this board, `lv_demo_benchmark` over 16 scenes: DIO 16 fps, QIO 19 fps.
 runner = "espflash flash --monitor --chip esp32s31 --flash-freq 80mhz"
 rustflags = [
   "-C", "link-arg=-Tlinkall.x",

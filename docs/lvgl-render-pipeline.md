@@ -41,7 +41,7 @@ of a frame points DMA at that buffer from the next vblank.
 
 Internal HP SRAM is ~491 KiB — one frame does not fit. The two FBs are
 carved from the board's **16 MiB octal PSRAM** (`0x4000_0000`, AXI
-`extr_mem` window): `psram_map` then `take_pair` (64-byte aligned).
+`extr_mem` window): `esp32_platform::mem::psram_map` then `take_pair` (64-byte aligned).
 That is ~9% of PSRAM. LVGL objects/styles stay in DRAM
 (`HeapProfile::Lvgl`, 96 KiB). AXI DMA reads PSRAM, not the CPU cache,
 so `present` writebacks the finished buffer (`Cache_WriteBack_Addr`).

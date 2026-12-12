@@ -48,7 +48,7 @@ unsafe impl Sync for FramePair {}
 impl FramePair {
     /// Bytes [`carve`](Self::carve) needs from any start address: both
     /// buffers plus the worst-case alignment offset. The `reserve` to hand
-    /// `mem::psram_split`, so the rest of PSRAM stays on the heap.
+    /// `esp32_platform::mem::psram_split`, so the rest of PSRAM stays on the heap.
     pub const RESERVE: usize = FRAME_BYTES * 2 + Self::ALIGN - 1;
     const ALIGN: usize = 64;
 
