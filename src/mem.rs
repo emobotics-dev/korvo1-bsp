@@ -61,7 +61,10 @@ macro_rules! init_heap_sized {
 #[cfg(feature = "psram")]
 #[must_use]
 pub fn psram_map(psram: PSRAM<'static>) -> &'static mut [MaybeUninit<u8>] {
-    let psram = esp_hal::psram::Psram::new(psram, esp_hal::psram::PsramConfig::default());
+    let psram = esp_hal::psram::Psram::new(
+        psram,
+        esp_hal::psram::PsramConfig { timing: crate::board::PSRAM_TIMING, ..Default::default() },
+    );
     let (base, total) = psram.raw_parts();
     info!("PSRAM mapped: {} KiB private", total / 1024);
     unsafe { core::slice::from_raw_parts_mut(base.cast::<MaybeUninit<u8>>(), total) }

@@ -22,13 +22,24 @@ pub use korvo::Board;
 pub const SCREEN_W: u16 = 800;
 pub const SCREEN_H: u16 = 480;
 
-/// Initialise esp-hal at max CPU clock and raise the flash to QIO, whichever
-/// bootloader was flashed. Heap setup stays with the app, as does painting the
-/// main stack: that is `esp32_platform::stack::paint_main_stack`, called just
-/// before this.
+/// The MPLL, at 500 MHz rather than esp-hal's 400: [`PSRAM_TIMING`] divides
+/// from it, and nothing else on this board needs 400.
+const MPLL: esp_hal::clock::ll::MpllClkConfig = esp_hal::clock::ll::MpllClkConfig::_500;
+
+/// PSRAM at 250 MHz, above the part's 200 MHz rating, by decision: at 200 MHz
+/// LVGL's load starves the panel's scan (885 underruns in 600 frames, 0 at 250).
+#[cfg(feature = "psram")]
+pub(crate) const PSRAM_TIMING: esp_hal::psram::PsramTimingParams = esp_hal::psram::PsramTimingParams::MHZ_250;
+
+/// Initialise esp-hal at max CPU clock with the MPLL [`PSRAM_TIMING`] needs, and
+/// raise the flash to QIO, whichever bootloader was flashed. Heap setup stays
+/// with the app, as does painting the main stack: that is
+/// `esp32_platform::stack::paint_main_stack`, called just before this.
 #[must_use]
 pub fn init() -> Peripherals {
-    let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
+    let mut clocks: esp_hal::clock::ClockConfig = esp_hal::clock::CpuClock::max().into();
+    clocks.mpll_clk = Some(MPLL);
+    let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(clocks));
     flash::raise_to_qio();
     p
 }
