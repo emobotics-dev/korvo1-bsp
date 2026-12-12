@@ -18,10 +18,6 @@
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
 use esp_rom_sys as _;
-// Feature-only: `rtos-trace` turns on esp-rtos's scheduler hooks, which
-// `monitor` implements; this crate names esp-rtos nowhere else.
-#[cfg(feature = "rtos-trace")]
-use esp_rtos as _;
 
 #[macro_use]
 mod fmt;
@@ -49,10 +45,6 @@ pub mod driver;
 pub mod io;
 #[cfg(feature = "heap")]
 pub mod mem;
-/// Board health: scheduling latency, heap regions, thread stacks.
-#[cfg(feature = "monitor")]
-pub mod monitor;
-pub mod stack;
 // Link-only: `mem`'s `#[ram(reclaimed)]` region needs the esp-idf bootloader
 // crate in the graph, though no path here names it.
 #[cfg(feature = "heap")]

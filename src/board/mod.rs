@@ -3,6 +3,7 @@
 
 #[cfg(feature = "display")]
 pub mod display;
+mod flash;
 pub mod korvo;
 #[cfg(feature = "display")]
 pub mod ppa;
@@ -13,6 +14,7 @@ use esp_hal::{
     peripherals::{AES, CPU_CTRL, ECC, FLASH, FROM_CPU_INTR2, FROM_CPU_INTR3, LPWR, Peripherals, RNG, RSA, SHA, WIFI},
     timer::AnyTimer,
 };
+pub use flash::{FlashFetch, flash_fetch_mode};
 pub use korvo::Board;
 
 /// On-board display resolution — a *board fact*, independent of the `display`
@@ -20,78 +22,26 @@ pub use korvo::Board;
 pub const SCREEN_W: u16 = 800;
 pub const SCREEN_H: u16 = 480;
 
-/// Initialise esp-hal at max CPU clock. Heap setup stays with the app.
-///
-/// Paints the main stack first, while no interrupt is routed, so
-/// [`crate::stack::main_stack_margin`] can report its high-water.
+/// The MPLL, at 500 MHz rather than esp-hal's 400: [`PSRAM_TIMING`] divides
+/// from it, and nothing else on this board needs 400.
+const MPLL: esp_hal::clock::ll::MpllClkConfig = esp_hal::clock::ll::MpllClkConfig::_500;
+
+/// PSRAM at 250 MHz, above the part's 200 MHz rating, by decision: at 200 MHz
+/// LVGL's load starves the panel's scan (885 underruns in 600 frames, 0 at 250).
+#[cfg(feature = "psram")]
+pub(crate) const PSRAM_TIMING: esp_hal::psram::PsramTimingParams = esp_hal::psram::PsramTimingParams::MHZ_250;
+
+/// Initialise esp-hal at max CPU clock with the MPLL [`PSRAM_TIMING`] needs, and
+/// raise the flash to QIO, whichever bootloader was flashed. Heap setup stays
+/// with the app, as does painting the main stack: that is
+/// `esp32_platform::stack::paint_main_stack`, called just before this.
 #[must_use]
 pub fn init() -> Peripherals {
-    crate::stack::paint_main_stack();
-    esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()))
-}
-
-/// How the instruction cache fetches from flash.
-///
-/// Worth reporting at boot because it is *not* a property of the application
-/// image: the ROM loads the second-stage bootloader in the mode written in that
-/// bootloader's header, and the bootloader may then raise the flash to quad for
-/// the app. So the mode the app actually runs at is decided by which bootloader
-/// was flashed, and cannot be read off the build.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FlashFetch {
-    /// Four data lines for both the address and the data phase.
-    Qio,
-    /// Four data lines for data only; the address goes out on one.
-    Qout,
-    /// Two data lines for both phases.
-    Dio,
-    /// Two data lines for data only.
-    Dout,
-    /// One line throughout.
-    Single,
-}
-
-impl FlashFetch {
-    /// The name esptool and ESP-IDF use for this mode.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Qio => "qio",
-            Self::Qout => "qout",
-            Self::Dio => "dio",
-            Self::Dout => "dout",
-            Self::Single => "slow",
-        }
-    }
-}
-
-/// Read back the mode the cache is fetching instructions and constants in.
-///
-/// Matters more than it looks: only ~88 KB of this firmware lives in IRAM, so
-/// the great majority of `.text` and *all* of `.rodata` - fonts and image
-/// assets included - is fetched over this bus on demand. Measured on this
-/// board with `lv_demo_benchmark`, the same binary runs 16 fps / 48 ms a frame
-/// in DIO against 19 fps / 38 ms in QIO.
-#[must_use]
-pub fn flash_fetch_mode() -> FlashFetch {
-    // SPI0 is the controller the cache fetches through, and `ctrl` holds the
-    // read-mode bits esptool names. Not `cache_fctrl`, which carries the
-    // cache's own dual/quad phase bits and reads zero here.
-    //
-    // SAFETY: a read of one configuration register, owned by the cache and
-    // never written here.
-    let ctrl = unsafe { &*esp32s31::SPI0::PTR }.ctrl().read();
-    if ctrl.fread_qio().bit_is_set() {
-        FlashFetch::Qio
-    } else if ctrl.fread_quad().bit_is_set() {
-        FlashFetch::Qout
-    } else if ctrl.fread_dio().bit_is_set() {
-        FlashFetch::Dio
-    } else if ctrl.fread_dual().bit_is_set() {
-        FlashFetch::Dout
-    } else {
-        FlashFetch::Single
-    }
+    let mut clocks: esp_hal::clock::ClockConfig = esp_hal::clock::CpuClock::max().into();
+    clocks.mpll_clk = Some(MPLL);
+    let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(clocks));
+    flash::raise_to_qio();
+    p
 }
 
 /// Chip-level system resources: executor timers, software interrupts, the

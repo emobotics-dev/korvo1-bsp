@@ -66,7 +66,7 @@ $EDITOR hil.toml
 
 esp32-hil --board korvo1 \
     --write target/riscv32imafc-unknown-none-elf/release/examples/rgb_scanout \
-    --await-boot 'first frame' --capture 20
+    --await-boot 'Display ready' --capture 90 --until 'BENCHMARK'
 ```
 
 `--write` writes the example and resets the board with the capture attached.

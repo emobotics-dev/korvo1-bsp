@@ -187,6 +187,8 @@ static RERUN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::n
 unsafe extern "C" {
     fn lv_demo_benchmark();
     fn lv_demo_benchmark_set_end_cb(cb: Option<extern "C" fn(*mut c_void)>);
+    fn lv_layer_top() -> *mut c_void;
+    fn lv_obj_clean(obj: *mut c_void);
 }
 
 /// LVGL's benchmark result. Field order must match
@@ -304,8 +306,13 @@ extern "C" fn render(arg: *mut c_void) {
         // Another pass: repeated runs show variance and let a change be judged
         // without reflashing. Restarting inside the end callback is not safe.
         if RERUN.swap(false, core::sync::atomic::Ordering::AcqRel) {
+            // Each pass puts its own title on the top layer, subscribed to the
+            // perf monitor; left there, every pass redraws all earlier ones.
             // SAFETY: LVGL is initialised and this thread owns it.
-            unsafe { lv_demo_benchmark() };
+            unsafe {
+                lv_obj_clean(lv_layer_top());
+                lv_demo_benchmark();
+            }
         }
     }
 }
