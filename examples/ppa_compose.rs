@@ -336,15 +336,17 @@ extern "C" fn render(arg: *mut c_void) {
 }
 
 #[esp_rtos::main]
-async fn main(_spawner: Spawner) {
+async fn main(spawner: Spawner) {
     let p = board::init();
+    let fetch = esp32_platform::flash::raise_to_qio();
     let board = board::Board::split(p);
     mem::init_heap(mem::HeapProfile::Lvgl);
     esp_rtos::start(board.system.timer0);
 
-    console::init(board.uart0);
+    console::init(spawner, board.uart0);
+    log::info!("flash fetch mode: {}", fetch.as_str());
 
-    let psram = mem::psram_map(board.psram);
+    let psram = esp32_platform::mem::psram_map(board.psram, board::PSRAM_CONFIG);
     let frames = FramePair::carve(psram).expect("two 800x480 RGB565 framebuffers");
 
     let panel = RgbPanel::new(board.lcd, frames).expect("RGB panel init");

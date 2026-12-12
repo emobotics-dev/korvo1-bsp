@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Board support crate for the **ESP32-S31-Korvo-1** EVK.
 //!
-//! Provides board bring-up ([`board`]), the board's inputs ([`io`]), and optional
-//! global-heap / PSRAM ownership ([`mem`]). The public surface is deliberately
+//! Provides board bring-up ([`board`]), the board's inputs ([`io`]), and the
+//! global heap's DRAM sizes ([`mem`]). The public surface is deliberately
 //! close to [`m5stack-core`](https://crates.io/crates/m5stack-core) so
 //! oxicharge (and other consumers) can port by swapping the BSP crate.
 //!
 //! The crate owns the board/chip boilerplate a binary would otherwise
 //! hand-roll, so a consumer's `main` collapses to a thin entry shell:
 //!
-//! - [`mem::init_heap`] — the global heap (`heap` feature, implied by `psram`).
+//! - [`mem::init_heap`] — the global heap at this board's sizes (`heap` feature).
+//!
+//! What knows the chip and no board, such as the QIO raise, PSRAM and the
+//! console, is `esp32_platform`'s.
 //! - [`board::Board::split`] — the console's port, UART0 on the CP2102N at
 //!   [`board::CONSOLE_BAUD`], for the application's console to take: the console
 //!   and the panic handler know the chip, not the board, and are
@@ -34,14 +37,6 @@ pub(crate) const fn usize_to_u32(v: usize) -> u32 {
     u32::from_le_bytes(v.to_le_bytes())
 }
 
-/// Replaces embassy-executor's `Spawner::must_spawn`, dropped in 0.10.
-#[macro_export]
-macro_rules! must_spawn {
-    ($spawner:expr, $task:expr) => {
-        $spawner.spawn($task.unwrap_or_else(|e| ::core::panic!(concat!("spawn ", stringify!($task), ": {:?}"), e)))
-    };
-}
-
 pub mod board;
 pub mod driver;
 pub mod io;
@@ -51,5 +46,3 @@ pub mod mem;
 // crate in the graph, though no path here names it.
 #[cfg(feature = "heap")]
 use esp_bootloader_esp_idf as _;
-#[cfg(feature = "heap")]
-pub use {esp_alloc, esp_hal};

@@ -92,9 +92,10 @@ let p = board.uart0;
 esp32_platform::console::install(spawner, Transport::Uart0 { uart: p.uart, tx: p.tx, rx: p.rx, baud: board::CONSOLE_BAUD }, "info");
 ```
 
-The examples log through `esp-println` and print a `[PANIC]` line of their own
-(`examples/common/console.rs`), because a BSP, its examples included, does not
-depend on the platform. The console's loss marks, and the harness's refusal of a
+So do the QIO raise (`esp32_platform::flash::raise_to_qio`, after
+`board::init`) and PSRAM (`esp32_platform::mem::psram_split` or `psram_map`,
+with `board::PSRAM_CONFIG`). The examples are applications, and take
+esp32-platform as a dev-dependency for all three. The console's loss marks, and the harness's refusal of a
 capture that carries one, are proven on the board by esp32-platform's firmware
 (`tools/hil-firmware.sh` there): it floods its console on request and panics on
 request.

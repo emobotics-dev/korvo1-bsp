@@ -78,14 +78,14 @@ jobs:
         run: cargo fmt --check
 
       - name: Build lib
-        run: cargo -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --features display,psram
+        run: cargo -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --features display,heap
 
       # Every build below has a clippy step with the same features beside it.
       # One step per build rather than one union run: features unify per
       # invocation, so a lint that fires only under fewer features hides in the union.
       # The builds stay — clippy does not link.
       - name: Lint lib
-        run: cargo -Zbuild-std=core,alloc clippy --target riscv32imafc-unknown-none-elf --release --features display,psram -- -D warnings
+        run: cargo -Zbuild-std=core,alloc clippy --target riscv32imafc-unknown-none-elf --release --features display,heap -- -D warnings
 
       - name: Build example rgb_scanout
         run: cargo -Zbuild-std=core,alloc build --target riscv32imafc-unknown-none-elf --release --example rgb_scanout --features ex-lvgl
