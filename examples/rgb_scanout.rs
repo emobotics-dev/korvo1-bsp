@@ -27,7 +27,6 @@ use korvo1_bsp::{
         ppa::{Ppa, Queue},
         ppa_lvgl::{self, Park},
     },
-    io::console::{self, Config, SerialResources},
     mem,
 };
 use oxivgl::{
@@ -40,6 +39,9 @@ use oxivgl::{
 use static_cell::make_static;
 
 esp_bootloader_esp_idf::esp_app_desc!();
+
+#[path = "common/console.rs"]
+mod console;
 
 /// LVGL refr period (`1000/fps`) must be < one scan (~17 ms at 59 Hz).
 const LVGL_CEILING_FPS: u32 = 60;
@@ -338,23 +340,13 @@ fn ppa_park(ctx: *mut (), timeout_us: u32) -> bool {
 }
 
 #[esp_rtos::main]
-async fn main(spawner: Spawner) {
+async fn main(_spawner: Spawner) {
     let p = board::init();
     let board = board::Board::split(p);
     mem::init_heap(mem::HeapProfile::Lvgl);
     esp_rtos::start(board.system.timer0);
 
-    let crumb = console::take_panic_breadcrumb();
-    let _console = console::install(
-        spawner,
-        Config {
-            serial: Some(SerialResources { uart: board.uart0.uart, tx_pin: board.uart0.tx, rx_pin: board.uart0.rx }),
-            filter: "info",
-        },
-    );
-    if let Some(c) = crumb {
-        log::warn!("{} @ {} (reason {:#010x})", console::markers::PREV_PANIC, c.location, c.reason);
-    }
+    console::init(board.uart0);
     // Which bootloader was flashed decides this, not this build - see
     // `board::flash_fetch_mode`. Reported next to any timing measurement,
     // because nearly all code and every font is fetched over this bus.

@@ -37,7 +37,6 @@ use korvo1_bsp::{
     driver::gt1151,
     io::{
         buttons::{ButtonAction, ButtonEvent, ButtonId, ButtonTiming, Buttons},
-        console::{self, Config, SerialResources},
         shared_i2c::SharedI2cBus,
     },
     mem, must_spawn,
@@ -54,6 +53,9 @@ use oxivgl::{
 use static_cell::make_static;
 
 esp_bootloader_esp_idf::esp_app_desc!();
+
+#[path = "common/console.rs"]
+mod console;
 
 const PRIO_APP: usize = 3;
 const PRIO_RENDER: u32 = 1;
@@ -546,17 +548,7 @@ async fn main(spawner: Spawner) {
     mem::init_heap(mem::HeapProfile::Lvgl);
     esp_rtos::start(board.system.timer0);
 
-    let crumb = console::take_panic_breadcrumb();
-    let _console = console::install(
-        spawner,
-        Config {
-            serial: Some(SerialResources { uart: board.uart0.uart, tx_pin: board.uart0.tx, rx_pin: board.uart0.rx }),
-            filter: "info",
-        },
-    );
-    if let Some(c) = crumb {
-        log::warn!("{} @ {} (reason {:#010x})", console::markers::PREV_PANIC, c.location, c.reason);
-    }
+    console::init(board.uart0);
     // Which bootloader was flashed decides this, not this build - see
     // `board::flash_fetch_mode`. Reported next to any timing measurement,
     // because nearly all code and every font is fetched over this bus.

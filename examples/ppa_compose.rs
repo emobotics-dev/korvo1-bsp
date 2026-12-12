@@ -21,10 +21,12 @@ use korvo1_bsp::{
         display::{FRAME_BYTES, FramePair, RgbPanel},
         ppa::{Block, Fence, Fmt, Op, Picture, Ppa, Queue},
     },
-    io::console::{self, Config, SerialResources},
     mem,
 };
 esp_bootloader_esp_idf::esp_app_desc!();
+
+#[path = "common/console.rs"]
+mod console;
 
 const PRIO_APP: usize = 3;
 const PRIO_RENDER: u32 = 1;
@@ -334,23 +336,13 @@ extern "C" fn render(arg: *mut c_void) {
 }
 
 #[esp_rtos::main]
-async fn main(spawner: Spawner) {
+async fn main(_spawner: Spawner) {
     let p = board::init();
     let board = board::Board::split(p);
     mem::init_heap(mem::HeapProfile::Lvgl);
     esp_rtos::start(board.system.timer0);
 
-    let crumb = console::take_panic_breadcrumb();
-    let _console = console::install(
-        spawner,
-        Config {
-            serial: Some(SerialResources { uart: board.uart0.uart, tx_pin: board.uart0.tx, rx_pin: board.uart0.rx }),
-            filter: "info",
-        },
-    );
-    if let Some(c) = crumb {
-        log::warn!("{} @ {} (reason {:#010x})", console::markers::PREV_PANIC, c.location, c.reason);
-    }
+    console::init(board.uart0);
 
     let psram = mem::psram_map(board.psram);
     let frames = FramePair::carve(psram).expect("two 800x480 RGB565 framebuffers");
