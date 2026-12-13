@@ -63,7 +63,7 @@ static_cell         = { version = "2.1.1", features = ["nightly"] }
 [dev-dependencies]
 embassy-executor     = { version = "0.10.0", features = ["nightly"] }
 # The examples are applications: the chip's console, QIO raise and PSRAM are the platform's.
-esp32-platform       = { git = "https://github.com/emobotics-dev/esp32-platform.git", rev = "b4e7c55616dd979122ad554720afe79c779fcce1", features = ["esp32s31", "console", "panic-handler", "flash", "psram"] }
+esp32-platform       = { git = "https://github.com/emobotics-dev/esp32-platform.git", rev = "e9345534b333d75cdda201bcdd17b445aa276443", features = ["esp32s31", "console", "panic-handler", "flash", "psram"] }
 esp-rtos             = { version = "0.4.0", features = ["embassy", "esp32s31", "esp-radio"] }
 esp-radio-rtos-driver = { version = "0.4.2" }
 # oxivgl 0.9.2, the release on the esp-hal 1.2 stack: ScanOut + `rtos-sem`. Exact,
