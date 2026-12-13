@@ -2,7 +2,7 @@
 # CI for korvo1-bsp: cross-compile and lint the library and the examples for
 # ESP32-S31 (riscv32imafc-unknown-none-elf).
 #
-# Runs inside registry:3000/emobotics/ci-images/esp-ci:v7, the CI image every ESP repo
+# Runs inside ghcr.io/emobotics-dev/ci-images/esp-ci:v10, the CI image every ESP repo
 # shares (emobotics/ci-images): the `esp` toolchain 1.100.0.0, which builds the S31's
 # RISC-V target from rust-src, esp-clang for LVGL's C (ESP_TOOLCHAIN=llvm), libclang for
 # bindgen, and Miri. The image exports that environment, so this workflow has no
@@ -39,7 +39,7 @@ jobs:
   firmware-s31:
     name: Build (s31)
     runs-on: [rust, esp32]
-    container: registry:3000/emobotics/ci-images/esp-ci:v7
+    container: ghcr.io/emobotics-dev/ci-images/esp-ci:v10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -102,7 +102,7 @@ jobs:
     if: always()
     needs: [firmware-s31]
     runs-on: [rust, esp32]
-    container: registry:3000/emobotics/ci-images/esp-ci:v7
+    container: ghcr.io/emobotics-dev/ci-images/esp-ci:v10
     steps:
       - name: Verify every leg succeeded
         env:

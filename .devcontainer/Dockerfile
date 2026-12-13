@@ -13,7 +13,7 @@
 # LVGL's C, esp-llvm, Miri) plus espflash (with `--chip esp32s31`), probe-rs, ESP-IDF,
 # openocd and gdb, so a developer builds with exactly what CI builds with.
 # Keep the tag in step with .forgejo/workflows/ci.yml's esp-ci.
-FROM registry:3000/emobotics/ci-images/esp-dev:v7 AS toolchain
+FROM ghcr.io/emobotics-dev/ci-images/esp-dev:v10 AS toolchain
 
 # Stage 2: the clco base container.
 FROM registry:3000/emobotics/claude-code:latest
